@@ -651,8 +651,8 @@ namespace CodexUsageMonitor
                     using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
                         acl.AddAccessRule(new FileSystemAccessRule(identity.User, FileSystemRights.FullControl, AccessControlType.Allow));
                 }
-                using (var stream = new FileStream(temp, FileMode.CreateNew, FileSystemRights.Write | FileSystemRights.ReadPermissions, FileShare.None,
-                    4096, FileOptions.None, acl))
+                const FileSystemRights stageRights = FileSystemRights.Write | FileSystemRights.ReadPermissions;
+                using (var stream = new FileStream(temp, FileMode.CreateNew, stageRights, FileShare.None, 4096, FileOptions.None, acl))
                 {
                     if (replace && AccessIdentity(stream.GetAccessControl()) != expectedAccess)
                         throw new InvalidOperationException("无法保留原文件的所有者或访问权限，已取消替换。");
@@ -669,17 +669,7 @@ namespace CodexUsageMonitor
                         if (beforeCommit != null) beforeCommit();
                         if (replace)
                         {
-                            if (AccessIdentity(File.GetAccessControl(path)) != expectedAccess)
-                                throw new InvalidOperationException("原文件的访问权限已在外部更新，已取消替换。");
-                            if (!acl.AreAccessRulesProtected)
-                            {
-                                // ReplaceFile reapplies parent inheritance. A copied DACL can look
-                                // identical on the staged file yet lose stale inherited ACEs at commit.
-                                using (var sample = new FileStream(temp + ".acl", FileMode.CreateNew, FileAccess.ReadWrite,
-                                    FileShare.None, 4096, FileOptions.DeleteOnClose))
-                                    if (!InheritedRules(acl).SequenceEqual(InheritedRules(sample.GetAccessControl())))
-                                        throw new InvalidOperationException("原文件的继承权限与当前目录不一致，已取消替换。");
-                            }
+                            VerifyReplacementAccess(path, temp, acl, expectedAccess);
                             File.Replace(temp, path, null);
                         }
                         else File.Move(temp, path);
@@ -693,6 +683,21 @@ namespace CodexUsageMonitor
                 }
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+
+        private static void VerifyReplacementAccess(string path, string temp, FileSecurity acl, string expectedAccess)
+        {
+            if (AccessIdentity(File.GetAccessControl(path)) != expectedAccess)
+                throw new InvalidOperationException("原文件的访问权限已在外部更新，已取消替换。");
+            if (acl.AreAccessRulesProtected) return;
+            // ReplaceFile reapplies parent inheritance. A copied DACL can look
+            // identical on the staged file yet lose stale inherited ACEs at commit.
+            using (var sample = new FileStream(temp + ".acl", FileMode.CreateNew, FileAccess.ReadWrite,
+                FileShare.None, 4096, FileOptions.DeleteOnClose))
+            {
+                if (!InheritedRules(acl).SequenceEqual(InheritedRules(sample.GetAccessControl())))
+                    throw new InvalidOperationException("原文件的继承权限与当前目录不一致，已取消替换。");
+            }
         }
 
         private static string AccessIdentity(FileSecurity acl)

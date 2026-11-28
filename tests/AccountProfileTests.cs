@@ -269,6 +269,22 @@ namespace CodexUsageMonitor
             Check(File.ReadAllText(auth) == b, "protected ACL blocked a lossless replacement");
             CheckFileSecurity(original, File.GetAccessControl(auth));
 
+            string aId = service.ListAccounts().Single(x => !x.IsActive).Id;
+            int checks = 0;
+            FileSecurity externalAcl = null;
+            var race = new AccountProfileService(home, vault, delegate
+            {
+                if (++checks != 2) return;
+                var changed = File.GetAccessControl(auth);
+                changed.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                    FileSystemRights.Delete, AccessControlType.Allow));
+                File.SetAccessControl(auth, changed);
+                externalAcl = File.GetAccessControl(auth);
+            }, null);
+            Reject(delegate { race.Switch(aId); });
+            Check(externalAcl != null && File.ReadAllText(auth) == b, "concurrent ACL update did not prevent credential replacement");
+            CheckFileSecurity(externalAcl, File.GetAccessControl(auth));
+
             // Reproduce a file whose recorded inherited ACE does not exist in its current parent.
             File.Delete(auth);
             var stale = new FileSecurity();
