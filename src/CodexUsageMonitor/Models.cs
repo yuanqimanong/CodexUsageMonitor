@@ -56,8 +56,9 @@ namespace CodexUsageMonitor
             get
             {
                 return Windows
-                    .Where(window => window.Kind == RateWindowKind.RateLimit)
-                    .OrderBy(window => window.RemainingPercent)
+                    // Prefer time-window quotas, falling back to the personal spending limit.
+                    .OrderBy(window => window.Kind)
+                    .ThenBy(window => window.RemainingPercent)
                     .ThenBy(window => window.ResetsAt ?? DateTimeOffset.MaxValue)
                     .FirstOrDefault();
             }

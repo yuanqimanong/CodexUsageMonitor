@@ -4,7 +4,7 @@
 
 - 在 Windows 桌面持续显示 Codex rate-limit window 的已用比例和重置时间。
 - 保持单文件、低依赖、按当前用户运行。
-- 复用 Codex Desktop 当前登录会话，不创建第二套凭据。
+- 复用 Codex 的官方登录流程，支持在当前 Windows 用户下保存和切换文件凭据。
 - 提供托盘、主题、置顶、侧边吸附、紧凑模式和开机启动。
 - 允许 Codex 本地插件安全地启动、停止和检查状态。
 
@@ -24,6 +24,7 @@
 | `MainWindow` | WPF UI、托盘菜单、主题、方向化半圆状态和设置保存 |
 | `UsageMonitorService` | 启动轮询、维护快照、重连和状态通知 |
 | `AppServerClient` | 启动本地 `codex app-server`，执行初始化和 JSON-RPC 调用 |
+| `AccountsPanel` / `AccountProfileService` | 在后台执行官方登录、保存 DPAPI 加密的账号存档、切换当前文件凭据 |
 | `CodexLocator` | 便携定位 `codex.exe`，支持可信环境变量覆盖 |
 | `RateLimitParser` | 把 app-server 响应收敛为显示模型 |
 | `ChatPanel` | 运行会话的单列卡片、速度与 Token 明细，可见时每 3 秒读取 |
@@ -55,6 +56,10 @@ Codex Desktop current-user installation
 ```
 
 显示模型只保存在内存。程序不会把原始 app-server 响应写入文件。
+
+账号切换先暂停额度服务，并等待本程序的 app-server 退出，再替换原 Codex 目录内的登录文件。额度服务按登录状态的版本丢弃旧查询响应，窗口同步清空主面板、贴边半圆和托盘。外部客户端更换文件凭据也会触发重连。
+
+账号管理通过官方 `config/read` 确认凭据存储为 `file`，写入前重新查询。读取额度后，如果响应包含 `accountId` 且能读取当前文件登录的 `tokens.account_id`，监视器会比较两者。归属不一致时清空额度并延迟重连。
 
 ## 状态与持久化
 

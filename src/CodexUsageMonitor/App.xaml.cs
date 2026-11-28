@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
@@ -37,28 +38,26 @@ namespace CodexUsageMonitor
 
         protected override void OnStartup(StartupEventArgs eventArgs)
         {
-            bool shutdownRequested = Array.Exists(
-                eventArgs.Args,
-                argument => string.Equals(
-                    argument,
-                    "--shutdown",
-                    StringComparison.OrdinalIgnoreCase));
+            bool shutdownRequested = eventArgs.Args.Contains("--shutdown", StringComparer.OrdinalIgnoreCase);
+            bool background = eventArgs.Args.Contains("--background", StringComparer.OrdinalIgnoreCase);
+            bool trayOnly = eventArgs.Args.Contains("--tray-only", StringComparer.OrdinalIgnoreCase);
             bool ownsMutex;
             singleInstanceMutex = new Mutex(true, MutexName, out ownsMutex);
             if (!ownsMutex)
             {
-                try
+                if (shutdownRequested || (!background && !trayOnly))
                 {
-                    string eventName = shutdownRequested
-                        ? ShutdownEventName
-                        : ShowEventName;
-                    using (EventWaitHandle existing = EventWaitHandle.OpenExisting(eventName))
+                    try
                     {
-                        existing.Set();
+                        string eventName = shutdownRequested ? ShutdownEventName : ShowEventName;
+                        using (EventWaitHandle existing = EventWaitHandle.OpenExisting(eventName))
+                        {
+                            existing.Set();
+                        }
                     }
-                }
-                catch (WaitHandleCannotBeOpenedException)
-                {
+                    catch (WaitHandleCannotBeOpenedException)
+                    {
+                    }
                 }
 
                 Shutdown(0);
@@ -112,20 +111,13 @@ namespace CodexUsageMonitor
             monitorWindow = new MainWindow();
             MainWindow = monitorWindow;
 
-            bool startInBackground =
-                Array.Exists(
-                    eventArgs.Args,
-                    argument => string.Equals(
-                        argument,
-                        "--background",
-                        StringComparison.OrdinalIgnoreCase));
-            if (!startInBackground)
+            if (background || trayOnly)
             {
-                monitorWindow.Show();
+                monitorWindow.StartInBackground(trayOnly);
             }
             else
             {
-                monitorWindow.StartHidden();
+                monitorWindow.Show();
             }
         }
 

@@ -47,6 +47,7 @@
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.Security" />
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xaml" />
@@ -73,6 +74,10 @@
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>
+    <Page Include="AccountsPanel.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
     <Page Include="Themes\Cyberpunk.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
@@ -89,6 +94,11 @@
       <DependentUpon>App.xaml</DependentUpon>
     </Compile>
     <Compile Include="AppServerClient.cs" />
+    <Compile Include="AccountProfileService.cs" />
+    <Compile Include="AccountProfileService.Pets.cs" />
+    <Compile Include="AccountsPanel.xaml.cs">
+      <DependentUpon>AccountsPanel.xaml</DependentUpon>
+    </Compile>
     <Compile Include="BuildInfo.cs" />
     <Compile Include="ChatPanel.xaml.cs">
       <DependentUpon>ChatPanel.xaml</DependentUpon>
@@ -98,6 +108,8 @@
     <Compile Include="JsonValue.cs" />
     <Compile Include="LocalSessionReader.cs" />
     <Compile Include="LocalThreadCatalog.cs" />
+    <Compile Include="LocalSqlite.cs" />
+    <Compile Include="DesktopPetHistory.cs" />
     <Compile Include="SessionMetrics.cs" />
     <Compile Include="MainWindow.xaml.cs">
       <DependentUpon>MainWindow.xaml</DependentUpon>

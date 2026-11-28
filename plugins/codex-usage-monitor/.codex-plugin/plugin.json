@@ -1,6 +1,6 @@
 {
   "name": "codex-usage-monitor",
-  "version": "1.2.0+codex.20261105023342",
+  "version": "2.0.0",
   "description": "A lightweight Windows panel for Codex quota, local chat speed and Token usage.",
   "author": {
     "name": "Codex Usage Monitor contributors"
@@ -16,7 +16,7 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Codex Usage Monitor",
-    "shortDescription": "View Codex quota, chat speed and Token usage.",
+    "shortDescription": "Switch Codex accounts and view quota and session usage.",
     "longDescription": "Start, stop, inspect, and configure the lightweight Codex Usage Monitor desktop companion. See running local sessions as compact cards with response speed and Token usage. Quota comes from the locally installed, signed-in Codex Desktop app.",
     "developerName": "Codex Usage Monitor contributors",
     "category": "Productivity",

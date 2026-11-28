@@ -15,6 +15,44 @@
         Topmost="True"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True">
+    <Window.Resources>
+        <Style x:Key="NavigationTab" TargetType="Button">
+            <Setter Property="MinWidth" Value="54"/>
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="TabSurface" Background="Transparent" CornerRadius="5">
+                            <Grid>
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <Border VerticalAlignment="Bottom" HorizontalAlignment="Center"
+                                        Width="22" Height="2" CornerRadius="1" Background="{TemplateBinding BorderBrush}"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource ChromeHoverBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource ChromePressedBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SelectedNavigationTab" TargetType="Button" BasedOn="{StaticResource NavigationTab}">
+            <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="AutomationProperties.ItemStatus" Value="已选中"/>
+        </Style>
+    </Window.Resources>
     <Grid x:Name="DragSurface" Background="Transparent"
           MouseEnter="WindowSurface_MouseEnter"
           MouseLeave="WindowSurface_MouseLeave"
@@ -60,23 +98,28 @@
                     <RowDefinition Height="40"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
-                <Grid Margin="16,6,16,4">
-                    <StackPanel Orientation="Horizontal">
-                        <Button x:Name="QuotaTab" Content="额度" Width="60" FontFamily="Microsoft YaHei UI" FontSize="12"
-                                Style="{StaticResource ChromeButtonStyle}" Click="QuotaTab_Click"/>
-                        <Button x:Name="ChatTab" Content="会话" Width="60" FontFamily="Microsoft YaHei UI" FontSize="12"
-                                Style="{StaticResource ChromeButtonStyle}" Click="ChatTab_Click"/>
+                <Grid Margin="12,5,12,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,2">
+                        <Button x:Name="QuotaTab" Content="额度" Click="QuotaTab_Click"/>
+                        <Button x:Name="ChatTab" Content="会话" Click="ChatTab_Click"/>
+                        <Button x:Name="AccountsTab" Content="账号" Click="AccountsTab_Click"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="KeepOpenButton" Content="◇" Style="{StaticResource ChromeButtonStyle}"
                                 ToolTip="保持展开" Click="KeepOpenButton_Click"/>
-                            <Button x:Name="CollapseButton" Content="◁" Style="{StaticResource ChromeButtonStyle}" ToolTip="收起到边缘" Click="CollapseButton_Click"/>
-                            <Button x:Name="ThemeButton" Content="◈" Style="{StaticResource ChromeButtonStyle}" ToolTip="切换皮肤" Click="ThemeButton_Click"/>
-                            <Button x:Name="RefreshButton" Content="↻" Style="{StaticResource ChromeButtonStyle}" ToolTip="立即刷新" Click="RefreshButton_Click"/>
-                            <Button Content="×" Style="{StaticResource ChromeButtonStyle}" ToolTip="隐藏到托盘" Click="HideButton_Click"/>
+                        <Button x:Name="CollapseButton" Content="◁" Style="{StaticResource ChromeButtonStyle}" ToolTip="收起到边缘" Click="CollapseButton_Click"/>
+                        <Button x:Name="ThemeButton" Content="◈" Style="{StaticResource ChromeButtonStyle}" ToolTip="切换皮肤" Click="ThemeButton_Click"/>
+                        <Button x:Name="RefreshButton" Content="↻" Style="{StaticResource ChromeButtonStyle}" ToolTip="立即刷新" Click="RefreshButton_Click"/>
+                        <Button Content="×" Style="{StaticResource ChromeButtonStyle}" ToolTip="隐藏到托盘" Click="HideButton_Click"/>
                     </StackPanel>
                 </Grid>
                 <local:ChatPanel x:Name="ChatView" Grid.Row="1" Visibility="Collapsed"/>
+                <local:AccountsPanel x:Name="AccountsView" Grid.Row="1" Visibility="Collapsed"/>
                 <Grid x:Name="QuotaPanel" Grid.Row="1" Margin="16,8,16,12"
                       TextOptions.TextFormattingMode="Display">
                     <Grid.RowDefinitions>

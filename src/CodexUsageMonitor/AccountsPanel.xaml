@@ -1,0 +1,99 @@
+<UserControl x:Class="CodexUsageMonitor.AccountsPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontFamily="Microsoft YaHei UI" FontSize="11"
+             Foreground="{DynamicResource PrimaryTextBrush}" TextOptions.TextFormattingMode="Display">
+    <UserControl.Resources>
+        <Style x:Key="AccountButton" TargetType="Button" BasedOn="{StaticResource ChromeButtonStyle}">
+            <Setter Property="Width" Value="72"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="LoginAction" TargetType="Button" BasedOn="{StaticResource AccountButton}">
+            <Setter Property="Width" Value="88"/>
+            <Setter Property="Foreground" Value="{DynamicResource SurfaceBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style x:Key="Caption" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}"/>
+            <Setter Property="FontSize" Value="11"/>
+        </Style>
+    </UserControl.Resources>
+    <Grid Margin="16,5,16,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="44"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Border Padding="14,10,14,8" CornerRadius="10" Background="{DynamicResource SurfaceRaisedBrush}">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <TextBlock Text="当前账号" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                <TextBlock x:Name="CurrentName" Grid.Row="1" Text="正在读取…" Margin="0,4,0,3"
+                           FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="18" FontWeight="SemiBold"
+                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                           LineHeight="25" LineStackingStrategy="BlockLineHeight" MaxHeight="50"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                <Grid Grid.Row="2">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock x:Name="CurrentDetail" Style="{StaticResource Caption}" Margin="0,0,10,0"
+                               VerticalAlignment="Center" Visibility="Collapsed" TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button x:Name="ReapplyButton" Content="重新应用" Style="{StaticResource AccountButton}" Height="24"
+                                ToolTip="从存档重新应用当前账号的登录凭据" Visibility="Collapsed" Click="Reapply_Click"/>
+                        <Button x:Name="SaveButton" Content="保存当前" Style="{StaticResource AccountButton}"
+                                Background="{DynamicResource ChromeHoverBrush}" Height="24" IsEnabled="False" Click="Save_Click"/>
+                    </StackPanel>
+                </Grid>
+            </Grid>
+        </Border>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="SavedCount" Text="其他账号" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="12"/>
+            <Button x:Name="LoginButton" Content="登录新账号" Grid.Column="1" Style="{StaticResource LoginAction}"
+                    ToolTip="通过官方 Codex 登录并保存账号" VerticalAlignment="Center" Click="Login_Click"/>
+            <Button x:Name="CancelButton" Content="取消登录" Grid.Column="1" Style="{StaticResource AccountButton}"
+                    Width="88" Background="{DynamicResource ChromeHoverBrush}"
+                    VerticalAlignment="Center" Visibility="Collapsed" Click="Cancel_Click"/>
+        </Grid>
+        <ScrollViewer x:Name="AccountScroller" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl x:Name="AccountList" AutomationProperties.Name="其他可切换账号">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border Padding="2,5,0,5" BorderBrush="{DynamicResource ProgressTrackBrush}" BorderThickness="0,0,0,1">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock Text="{Binding Name}" FontFamily="Segoe UI, Microsoft YaHei UI"
+                                               FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}" Margin="0,1,0,0"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="{Binding ActionText}" IsEnabled="{Binding CanSwitch}"
+                                        AutomationProperties.Name="{Binding ActionName}"
+                                        ToolTip="切换前请退出 Codex/ChatGPT 桌面应用和 Codex CLI，切换后重新打开。"
+                                        Style="{StaticResource AccountButton}" Width="68" Foreground="{DynamicResource SecondaryTextBrush}"
+                                        VerticalAlignment="Center" Click="Switch_Click"/>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+        <TextBlock x:Name="EmptyState" Grid.Row="2" Visibility="Collapsed" VerticalAlignment="Center"
+                   Foreground="{DynamicResource MutedTextBrush}" TextAlignment="Center" TextWrapping="Wrap"
+                   Text="暂无其他账号"/>
+        <TextBlock x:Name="StatusText" Grid.Row="3" Margin="0,8,0,0" TextWrapping="Wrap"
+                   Style="{StaticResource Caption}"/>
+    </Grid>
+</UserControl>

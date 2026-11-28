@@ -17,6 +17,8 @@ namespace CodexUsageMonitor
 {
     public partial class MainWindow : Window
     {
+        private enum MonitorPage { Quota, Chat, Accounts }
+
         private const double ExpandedWindowWidth = 520;
         private const double QuotaWindowHeight = 326;
         private const double FullSurfaceMargin = 14;
@@ -44,7 +46,8 @@ namespace CodexUsageMonitor
         private readonly object snapshotDispatchSync = new object();
 
         private UsageSnapshot snapshot;
-        private UsageSnapshot pendingSnapshot;
+        private UsageSnapshotEventArgs pendingSnapshot;
+        private long displayedGeneration = -1;
         private MonitorStatus monitorStatus;
         private Icon currentTrayIcon;
         private MonitorTheme currentTheme;
@@ -54,9 +57,10 @@ namespace CodexUsageMonitor
         private bool compactMode;
         private bool isDragging;
         private bool isProgrammaticLayout;
-        private bool chatMode;
+        private MonitorPage activePage;
         private bool keepExpanded;
         private bool waitForHoverExit;
+        private bool restoreStartupDock;
         private System.Windows.Point? dragStart;
         private WindowDockEdge? dockedHorizontalEdge;
         private WindowDockEdge? dockedVerticalEdge;
@@ -83,6 +87,11 @@ namespace CodexUsageMonitor
             service = new UsageMonitorService();
             service.SnapshotChanged += Service_SnapshotChanged;
             service.StatusChanged += Service_StatusChanged;
+            AccountsView.SwitchAccount = id =>
+            {
+                using (service.PauseForAccountSwitch())
+                    new AccountProfileService().Switch(id);
+            };
 
             countdownTimer = new DispatcherTimer();
             countdownTimer.Interval = TimeSpan.FromSeconds(1);
@@ -103,7 +112,7 @@ namespace CodexUsageMonitor
             ChatView.PreferencesChanged += delegate { SaveSettings(); };
             ChatView.ContentHeightChanged += delegate
             {
-                if (chatMode && !compactMode && !isDragging && Math.Abs(Height - ExpandedHeight) > 0.5)
+                if (activePage == MonitorPage.Chat && !compactMode && !isDragging && Math.Abs(Height - ExpandedHeight) > 0.5)
                     ApplyWindowSize(ExpandedWindowWidth, ExpandedHeight, WindowSurface.Margin);
             };
 
@@ -204,16 +213,26 @@ namespace CodexUsageMonitor
             IsVisibleChanged += MainWindow_IsVisibleChanged;
             Deactivated += delegate { CancelPendingDrag(); };
             SystemEvents.DisplaySettingsChanged += SystemEvents_DisplaySettingsChanged;
-            SetActiveView(settings.ChatView);
+            MonitorPage savedPage;
+            if (!Enum.TryParse(settings.ActiveTab, out savedPage) || !Enum.IsDefined(typeof(MonitorPage), savedPage))
+                savedPage = settings.ChatView ? MonitorPage.Chat : MonitorPage.Quota;
+            SetActiveView(savedPage);
         }
 
-        public void StartHidden()
+        internal void StartInBackground(bool trayOnly)
         {
+            // The existing Windows Run command uses --background. Keep explicit
+            // tray launches hidden while restoring the handle on registered sign-in.
+            bool showDock = !trayOnly && startupMenuItem.Checked && edgeSnapper.Enabled;
+            restoreStartupDock = showDock;
             ShowActivated = false;
             Opacity = 0;
             Show();
-            Hide();
-            Opacity = 1;
+            if (!showDock)
+            {
+                Hide();
+                Opacity = 1;
+            }
             ShowActivated = true;
         }
 
@@ -259,6 +278,7 @@ namespace CodexUsageMonitor
             collapseTimer.Stop();
             expandTimer.Stop();
             ChatView.Dispose();
+            AccountsView.Dispose();
             SystemEvents.DisplaySettingsChanged -= SystemEvents_DisplaySettingsChanged;
             edgeSnapper.MoveCompleted -= EdgeSnapper_MoveCompleted;
             edgeSnapper.DpiChanged -= EdgeSnapper_DpiChanged;
@@ -286,8 +306,8 @@ namespace CodexUsageMonitor
                 return;
             }
 
-            initialized = true;
             RestorePosition();
+            initialized = true;
             Dispatcher.BeginInvoke(
                 DispatcherPriority.Loaded,
                 new Action(delegate
@@ -299,10 +319,19 @@ namespace CodexUsageMonitor
                     {
                         DockToEdge(savedEdge, settings.DockAnchorRatio);
                     }
+                    else if (restoreStartupDock)
+                    {
+                        DockToEdge(WindowDockEdge.Right);
+                    }
                     else if (edgeSnapper.Enabled && edgeSnapper.SnapNow())
                     {
                         CaptureDockEdges();
                         EnterCompactMode();
+                    }
+                    if (restoreStartupDock)
+                    {
+                        restoreStartupDock = false;
+                        Opacity = 1;
                     }
                     SaveSettings();
                 }));
@@ -354,7 +383,7 @@ namespace CodexUsageMonitor
                 {
                     if (exiting) return;
                     edgeSnapper.ResetDockAnchor();
-                    if (chatMode && !compactMode)
+                    if (activePage != MonitorPage.Quota && !compactMode)
                     {
                         ApplyWindowSize(ExpandedWindowWidth, ExpandedHeight, WindowSurface.Margin);
                     }
@@ -373,22 +402,14 @@ namespace CodexUsageMonitor
             object sender,
             UsageSnapshotEventArgs eventArgs)
         {
-            UsageSnapshot latest = eventArgs == null
-                ? null
-                : eventArgs.Snapshot;
-            if (latest == null)
-            {
-                return;
-            }
-
             lock (snapshotDispatchSync)
             {
-                if (exiting)
+                if (exiting || eventArgs.Generation != service.Generation)
                 {
                     return;
                 }
 
-                pendingSnapshot = latest;
+                pendingSnapshot = eventArgs;
                 if (snapshotDispatchPending)
                 {
                     return;
@@ -415,7 +436,7 @@ namespace CodexUsageMonitor
 
         private void ApplyPendingSnapshot()
         {
-            UsageSnapshot latest;
+            UsageSnapshotEventArgs latest;
             lock (snapshotDispatchSync)
             {
                 latest = pendingSnapshot;
@@ -423,12 +444,17 @@ namespace CodexUsageMonitor
                 snapshotDispatchPending = false;
             }
 
-            if (exiting || latest == null)
+            if (exiting || latest == null || latest.Generation != service.Generation)
             {
                 return;
             }
 
-            snapshot = latest;
+            if (displayedGeneration != latest.Generation)
+            {
+                displayedGeneration = latest.Generation;
+                if (AccountsView.IsVisible) AccountsView.RefreshAccounts();
+            }
+            snapshot = latest.Snapshot;
             RenderSnapshot();
         }
 
@@ -448,6 +474,7 @@ namespace CodexUsageMonitor
             Dispatcher.BeginInvoke(
                 new Action(delegate
                 {
+                    if (exiting || eventArgs.Generation != service.Generation) return;
                     monitorStatus = eventArgs.Status;
                     RenderStatus();
                 }));
@@ -463,6 +490,21 @@ namespace CodexUsageMonitor
 
         private void RenderSnapshot()
         {
+            if (snapshot == null)
+            {
+                RemainingText.Text = "--%";
+                MiniRemainingText.Text = "--";
+                CompactPanel.ToolTip = "等待读取当前账号额度";
+                PlanText.Text = string.Empty;
+                FetchedText.Text = "等待当前账号数据";
+                PrimaryWindowText.Text = "等待读取限额窗口…";
+                SecondaryWindowText.Text = string.Empty;
+                FooterText.Text = "Codex Desktop";
+                UsageProgress.Value = 0;
+                SetStatusBrush((System.Windows.Media.Brush)FindResource("StatusIdleBrush"));
+                UpdateTrayIcon(null);
+                return;
+            }
             RateWindow constrained = snapshot.MostConstrainedWindow;
             int? displayedRemaining = constrained != null
                 ? (int?)constrained.RemainingPercent
@@ -514,7 +556,7 @@ namespace CodexUsageMonitor
 
         private void RenderWindowDetails()
         {
-            if (snapshot == null || snapshot.Windows.Count == 0)
+            if (snapshot == null)
             {
                 return;
             }
@@ -527,17 +569,10 @@ namespace CodexUsageMonitor
 
             if (ordered.Count == 0)
             {
-                PrimaryWindowText.Text = snapshot.UnlimitedCredits == true
-                    ? "Codex 未返回速率窗口 · Credits 无限"
-                    : "Codex 未返回速率窗口";
-
-                RateWindow spending = snapshot.Windows
-                    .Where(window => window.Kind == RateWindowKind.SpendingLimit)
-                    .OrderBy(window => window.RemainingPercent)
-                    .FirstOrDefault();
-                SecondaryWindowText.Text = spending != null
-                    ? BuildWindowLine(spending, false)
-                    : "由 Codex app-server 实时同步";
+                RateWindow spending = snapshot.MostConstrainedWindow;
+                PrimaryWindowText.Text = spending == null ? "Codex 暂未提供时间窗口" : BuildWindowLine(spending, false);
+                SecondaryWindowText.Text = snapshot.UnlimitedCredits == true ? "Credits 无限" :
+                    spending != null ? "Codex 暂未提供时间窗口" : "由 Codex app-server 实时同步";
                 SecondaryWindowText.Visibility = Visibility.Visible;
                 return;
             }
@@ -711,7 +746,12 @@ namespace CodexUsageMonitor
 
         private void RefreshButton_Click(object sender, RoutedEventArgs eventArgs)
         {
-            if (chatMode)
+            if (activePage == MonitorPage.Accounts)
+            {
+                AccountsView.RefreshAccounts();
+                return;
+            }
+            if (activePage == MonitorPage.Chat)
             {
                 ChatView.RefreshCatalog();
                 return;
@@ -919,8 +959,9 @@ namespace CodexUsageMonitor
         {
             get
             {
-                if (!chatMode) return QuotaWindowHeight;
-                double height = ChatView.PreferredHeight + FullPanel.RowDefinitions[0].Height.Value +
+                if (activePage == MonitorPage.Quota) return QuotaWindowHeight;
+                double contentHeight = activePage == MonitorPage.Chat ? ChatView.PreferredHeight : AccountsView.PreferredHeight;
+                double height = contentHeight + FullPanel.RowDefinitions[0].Height.Value +
                     SurfaceBorder.BorderThickness.Top + SurfaceBorder.BorderThickness.Bottom + FullSurfaceMargin * 2;
                 return Math.Min(height, edgeSnapper.GetAvailableHeight());
             }
@@ -943,17 +984,21 @@ namespace CodexUsageMonitor
             ApplyWindowSize(width, height, WindowSurface.Margin);
         }
 
-        private void QuotaTab_Click(object sender, RoutedEventArgs args) { SetActiveView(false); }
-        private void ChatTab_Click(object sender, RoutedEventArgs args) { SetActiveView(true); }
+        private void QuotaTab_Click(object sender, RoutedEventArgs args) { SetActiveView(MonitorPage.Quota); }
+        private void ChatTab_Click(object sender, RoutedEventArgs args) { SetActiveView(MonitorPage.Chat); }
+        private void AccountsTab_Click(object sender, RoutedEventArgs args) { SetActiveView(MonitorPage.Accounts); }
 
-        private void SetActiveView(bool showChat)
+        private void SetActiveView(MonitorPage page)
         {
-            chatMode = showChat;
-            QuotaPanel.Visibility = showChat ? Visibility.Collapsed : Visibility.Visible;
-            ChatView.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
-            RefreshButton.ToolTip = showChat ? "刷新运行中的会话" : "刷新额度";
-            QuotaTab.SetResourceReference(Button.BackgroundProperty, showChat ? "SurfaceBrush" : "ChromePressedBrush");
-            ChatTab.SetResourceReference(Button.BackgroundProperty, showChat ? "ChromePressedBrush" : "SurfaceBrush");
+            activePage = page;
+            QuotaPanel.Visibility = page == MonitorPage.Quota ? Visibility.Visible : Visibility.Collapsed;
+            ChatView.Visibility = page == MonitorPage.Chat ? Visibility.Visible : Visibility.Collapsed;
+            AccountsView.Visibility = page == MonitorPage.Accounts ? Visibility.Visible : Visibility.Collapsed;
+            RefreshButton.ToolTip = page == MonitorPage.Accounts ? "刷新账号信息" :
+                page == MonitorPage.Chat ? "刷新运行中的会话" : "刷新额度";
+            QuotaTab.SetResourceReference(StyleProperty, page == MonitorPage.Quota ? "SelectedNavigationTab" : "NavigationTab");
+            ChatTab.SetResourceReference(StyleProperty, page == MonitorPage.Chat ? "SelectedNavigationTab" : "NavigationTab");
+            AccountsTab.SetResourceReference(StyleProperty, page == MonitorPage.Accounts ? "SelectedNavigationTab" : "NavigationTab");
             if (!compactMode) ShowExpandedPanel();
             if (initialized) SaveSettings();
         }
@@ -1008,7 +1053,7 @@ namespace CodexUsageMonitor
                 isDragging ||
                 keepExpanded ||
                 dragStart.HasValue ||
-                ChatView.IsInteracting ||
+                ChatView.IsInteracting || AccountsView.IsInteracting ||
                 IsMouseOver ||
                 IsContextMenuOpen)
             {
@@ -1296,7 +1341,7 @@ namespace CodexUsageMonitor
             while (source != null)
             {
                 if (source is ButtonBase || source is TextBoxBase || source is Selector ||
-                    source is ScrollBar || source is ChatPanel)
+                    source is ScrollBar || source is ChatPanel || source is AccountsPanel)
                 {
                     return;
                 }
@@ -1545,7 +1590,8 @@ namespace CodexUsageMonitor
             settings.TopMost = Topmost;
             settings.Theme = currentTheme.ToString();
             settings.EdgeSnapEnabled = edgeSnapper.Enabled;
-            settings.ChatView = chatMode;
+            settings.ActiveTab = activePage.ToString();
+            settings.ChatView = activePage == MonitorPage.Chat;
             settings.CodexDataDirectory = ChatView.DataDirectory;
             settings.DockEdge = HasDockEdges ? GetStoredDockEdge().ToString() : null;
             settings.DockAnchorRatio = HasDockEdges ? edgeSnapper.GetDockAnchorRatio() : null;

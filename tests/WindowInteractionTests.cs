@@ -1,13 +1,16 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 using CodexUsageMonitor;
@@ -18,23 +21,37 @@ internal static class WindowInteractionTests
     private static int checks;
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "app-server") return ConfigReadStub.Run();
         MainWindow window = null;
+        string fixture = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "window-test-" + Guid.NewGuid().ToString("N"));
         try
         {
+            Directory.CreateDirectory(fixture);
+            Environment.SetEnvironmentVariable("CODEX_HOME", fixture);
+            Environment.SetEnvironmentVariable("CODEX_USAGE_MONITOR_CODEX_EXE", Assembly.GetExecutingAssembly().Location);
             App app = new App();
             app.InitializeComponent();
             window = new MainWindow();
+            ((ChatPanel)window.FindName("ChatView")).Configure(fixture);
             // Keep persistence inside the test output, including cleanup on failure.
             object store = Field(window, "settingsStore").GetValue(window);
             store.GetType().GetField("settingsPath", PrivateInstance).SetValue(store,
-                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "window-test.settings.json"));
+                Path.Combine(fixture, "settings.json"));
 
             ((Button)window.FindName("QuotaTab")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            CheckStartupPresentation(fixture, "Bottom", true, true, false, "Bottom");
+            CheckStartupPresentation(fixture, null, true, true, false, "Right");
+            CheckStartupPresentation(fixture, "Left", false, true, false, null);
+            CheckStartupPresentation(fixture, "Right", true, true, true, null);
+            CheckStartupPresentation(fixture, "Right", true, false, false, null);
             CheckCompactGeometry(window);
             CheckThemesAndChrome(window);
+            CheckAccountManagement(window, fixture);
+            CheckQuotaReset(window);
             CheckCaptureCleanup(window);
+            CheckCardOrder((ChatPanel)window.FindName("ChatView"));
             CheckCardScrolling(window);
             CheckDockActions(window);
             CheckMonitorDpi(window);
@@ -49,7 +66,68 @@ internal static class WindowInteractionTests
         finally
         {
             if (window != null) window.PrepareForExit();
+            if (Directory.Exists(fixture)) Directory.Delete(fixture, true);
         }
+    }
+
+    private static void CheckStartupPresentation(string fixture, string savedEdge, bool snapEnabled,
+        bool registered, bool trayOnly, string expectedEdge)
+    {
+        MainWindow startup = new MainWindow();
+        try
+        {
+            // Exercise a real HWND and the Loaded dispatcher callback without moving
+            // the pointer, showing the test window to the user or writing the Run key.
+            startup.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 0, TimeSpan.FromMinutes(1)));
+            object store = Field(startup, "settingsStore").GetValue(startup);
+            Field(store, "settingsPath").SetValue(store, Path.Combine(fixture, "startup.settings.json"));
+            ((ChatPanel)startup.FindName("ChatView")).Configure(fixture);
+            ((Button)startup.FindName("QuotaTab")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            object settings = Field(startup, "settings").GetValue(startup);
+            settings.GetType().GetProperty("HasWindowPosition").SetValue(settings, false, null);
+            settings.GetType().GetProperty("DockEdge").SetValue(settings, savedEdge, null);
+            settings.GetType().GetProperty("DockAnchorRatio").SetValue(settings, (double?)0.64, null);
+            settings.GetType().GetProperty("EdgeSnapEnabled").SetValue(settings, (bool?)snapEnabled, null);
+            object snapper = Field(startup, "edgeSnapper").GetValue(startup);
+            snapper.GetType().GetProperty("Enabled").SetValue(snapper, snapEnabled, null);
+            ((Forms.ToolStripMenuItem)Field(startup, "startupMenuItem").GetValue(startup)).Checked = registered;
+            startup.GetType().GetMethod("StartInBackground", PrivateInstance).Invoke(startup, new object[] { trayOnly });
+            Pump();
+            Require(!startup.IsActive, "Background startup stole keyboard focus");
+            Require(startup.IsVisible == (expectedEdge != null), "Incorrect startup window visibility");
+            Require((bool)snapper.GetType().GetProperty("Enabled").GetValue(snapper, null) == snapEnabled,
+                "Startup changed the snapping preference");
+            if (expectedEdge != null)
+            {
+                IntPtr handle = new WindowInteropHelper(startup).Handle;
+                Require(handle != IntPtr.Zero && IsWindowVisible(handle) &&
+                    (double)startup.GetAnimationBaseValue(UIElement.OpacityProperty) == 1.0,
+                    "Startup handle was hidden or transparent after layout");
+                Require((bool)Field(startup, "compactMode").GetValue(startup) &&
+                    startup.GetType().GetMethod("GetStoredDockEdge", PrivateInstance).Invoke(startup, null).ToString() == expectedEdge,
+                    "Incorrect startup dock edge");
+                NativeRect rect;
+                Require(GetWindowRect(handle, out rect), "Missing native sign-in window bounds");
+                var area = Forms.Screen.FromHandle(handle).WorkingArea;
+                double margin = 6 * GetDpiForWindow(handle) / 96.0;
+                double gap = expectedEdge == "Bottom"
+                    ? rect.Bottom - margin - area.Bottom : rect.Right - margin - area.Right;
+                Require(Math.Abs(gap) <= 1, "Compact window did not touch the expected work-area edge");
+                if (savedEdge != null)
+                {
+                    double ratio = (double)snapper.GetType().GetMethod("GetDockAnchorRatio").Invoke(snapper, null);
+                    Require(Math.Abs(ratio - 0.64) < 0.01, "Startup lost saved along-edge position");
+                }
+                Grid surface = (Grid)startup.FindName("DragSurface");
+                surface.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseLeaveEvent });
+                surface.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseEnterEvent });
+                Require(((DispatcherTimer)Field(startup, "expandTimer").GetValue(startup)).IsEnabled,
+                    "First hover did not arm expansion");
+            }
+            Pass("startup " + (expectedEdge ?? "tray") + ", registered=" + registered +
+                ", snap=" + snapEnabled + ", trayOnly=" + trayOnly);
+        }
+        finally { startup.PrepareForExit(); }
     }
 
     private static void CheckCompactGeometry(MainWindow window)
@@ -89,9 +167,19 @@ internal static class WindowInteractionTests
     {
         Button theme = (Button)window.FindName("ThemeButton");
         Border border = (Border)window.FindName("SurfaceBorder");
-        foreach (string tab in new[] { "QuotaTab", "ChatTab" })
+        foreach (string tab in new[] { "QuotaTab", "ChatTab", "AccountsTab" })
         {
             ((Button)window.FindName(tab)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            string page = tab.Replace("Tab", "");
+            foreach (string candidate in new[] { "Quota", "Chat", "Accounts" })
+            {
+                FrameworkElement view = (FrameworkElement)window.FindName(candidate == "Quota" ? "QuotaPanel" : candidate + "View");
+                Require((view.Visibility == Visibility.Visible) == (candidate == page), "Only selected tab panel is visible");
+            }
+            Call(window, "SaveSettings");
+            object store = Field(window, "settingsStore").GetValue(window);
+            object loaded = store.GetType().GetMethod("Load").Invoke(store, null);
+            Require((string)loaded.GetType().GetProperty("ActiveTab").GetValue(loaded, null) == page, "Selected tab persisted");
             Color initial = ((SolidColorBrush)border.Background).Color;
             Color previous = initial;
             for (int i = 0; i < 3; i++)
@@ -134,6 +222,191 @@ internal static class WindowInteractionTests
         Pass("mouse release cancels pending drag");
     }
 
+    private static void CheckAccountManagement(MainWindow window, string fixture)
+    {
+        AccountsPanel panel = (AccountsPanel)window.FindName("AccountsView");
+        ItemsControl list = (ItemsControl)panel.FindName("AccountList");
+        Type info = typeof(AccountsPanel).Assembly.GetType("CodexUsageMonitor.AccountProfileInfo", true);
+        MethodInfo render = panel.GetType().GetMethod("Render", PrivateInstance | BindingFlags.DeclaredOnly);
+        render.Invoke(panel, new object[] { Array.CreateInstance(info, 0) });
+        Require(((TextBlock)panel.FindName("EmptyState")).Visibility == Visibility.Visible, "Empty account guidance visible");
+
+        Array accounts = Array.CreateInstance(info, 12);
+        for (int i = 0; i < accounts.Length; i++)
+        {
+            object account = Activator.CreateInstance(info, true);
+            info.GetProperty("Id").SetValue(account, "test-" + i, null);
+            info.GetProperty("ShortId").SetValue(account, i.ToString("x8"), null);
+            info.GetProperty("DisplayName").SetValue(account, "Synthetic " + i, null);
+            info.GetProperty("MaskedEmail").SetValue(account, "s***@example.test", null);
+            if (i == 0) info.GetProperty("ActiveEmail").SetValue(account, "sam@example.test", null);
+            info.GetProperty("Kind").SetValue(account, "ChatGPT", null);
+            info.GetProperty("Plan").SetValue(account, "plus", null);
+            info.GetProperty("IsActive").SetValue(account, i == 0, null);
+            info.GetProperty("IsSaved").SetValue(account, i != 11, null);
+            info.GetProperty("ProfileUnavailable").SetValue(account, i >= 10, null);
+            accounts.SetValue(account, i);
+        }
+        render.Invoke(panel, new object[] { accounts });
+        panel.Measure(new Size(460, panel.PreferredHeight));
+        panel.Arrange(new Rect(0, 0, 460, panel.PreferredHeight));
+        panel.UpdateLayout();
+        Require(((TextBlock)panel.FindName("CurrentName")).Text == "sam@example.test", "The active account shows its full email");
+        Require(list.Items.Count == 11 && ((ScrollViewer)panel.FindName("AccountScroller")).ScrollableHeight > 0,
+            "All other saved accounts remain reachable by scrolling");
+        for (int i = 9; i <= 10; i++)
+        {
+            var entry = (FrameworkElement)list.ItemTemplate.LoadContent();
+            entry.DataContext = list.Items[i];
+            entry.Measure(new Size(440, panel.PreferredHeight));
+            entry.Arrange(new Rect(entry.DesiredSize));
+            Pump();
+            Button action = FindButton(entry);
+            Require(action.IsEnabled == (i == 9) && Equals(action.Content, i == 9 ? "使用备份" : "需登录"),
+                "Damaged row action=" + action.Content + ", enabled=" + action.IsEnabled + ", index=" + i);
+        }
+
+        // Drive a real row button with a synthetic switch delegate. No active credential file is changed.
+        Action<string> previous = panel.SwitchAccount;
+        string selected = null;
+        panel.SwitchAccount = id => selected = id;
+        try
+        {
+            Button reapply = (Button)panel.FindName("ReapplyButton");
+            Require(reapply.Visibility == Visibility.Visible, "Saved active account can be reapplied from its card");
+            RaiseClick(reapply);
+            PumpUntil(() => !panel.IsInteracting);
+            Require(selected == "test-0", "Reapplying uses the active profile ID");
+
+            var row = (FrameworkElement)list.ItemTemplate.LoadContent();
+            row.DataContext = list.Items[0];
+            Button button = FindButton(row);
+            RaiseClick(button);
+            PumpUntil(() => !panel.IsInteracting);
+            Require(selected == "test-1", "Switching targets the selected saved identity");
+        }
+        finally { panel.SwitchAccount = previous; }
+        Pass("empty accounts, active account, scrolling and selected-account switch");
+
+        // Fake a pending browser round trip. The isolated account service runs the normal
+        // cancellation and cleanup code without contacting Codex or opening a browser.
+        using (var waiting = new ManualResetEvent(false))
+        {
+            string vault = Path.Combine(fixture, "vault");
+            Action<string, CancellationToken> login = delegate(string directory, CancellationToken token)
+            {
+                waiting.Set();
+                if (!token.WaitHandle.WaitOne(TimeSpan.FromSeconds(8))) throw new TimeoutException();
+                token.ThrowIfCancellationRequested();
+            };
+            Type service = typeof(AccountsPanel).Assembly.GetType("CodexUsageMonitor.AccountProfileService", true);
+            Field(panel, "profiles").SetValue(panel, Activator.CreateInstance(service,
+                BindingFlags.Instance | BindingFlags.NonPublic, null,
+                new object[] { fixture, vault, (Action)delegate { }, login }, null));
+            RaiseClick((Button)panel.FindName("LoginButton"));
+            PumpUntil(() => waiting.WaitOne(0));
+            Require(panel.IsInteracting && ((Button)panel.FindName("CancelButton")).Visibility == Visibility.Visible,
+                "Pending browser login can be cancelled");
+            RaiseClick((Button)window.FindName("QuotaTab"));
+            RaiseClick((Button)window.FindName("AccountsTab"));
+            Require(panel.IsInteracting, "Tab changes preserve pending login");
+            RaiseClick((Button)panel.FindName("CancelButton"));
+            PumpUntil(() => !panel.IsInteracting);
+            Require(((TextBlock)panel.FindName("StatusText")).Text.Contains("已取消"), "Cancellation reported in the account tab");
+            Require(Directory.GetDirectories(vault, "login-*", SearchOption.AllDirectories).Length == 0,
+                "Cancelled login clears isolated credentials");
+
+            waiting.Reset();
+            var closingPanel = new AccountsPanel();
+            Field(closingPanel, "profiles").SetValue(closingPanel, Field(panel, "profiles").GetValue(panel));
+            RaiseClick((Button)closingPanel.FindName("LoginButton"));
+            PumpUntil(() => waiting.WaitOne(0));
+            closingPanel.Dispose();
+            Require(Directory.GetDirectories(vault, "login-*", SearchOption.AllDirectories).Length == 0,
+                "Exiting with a pending login waits for isolated credentials to be cleaned up");
+            Pump();
+        }
+        Pass("pending login survives tab changes and cancels without changing the active account");
+    }
+
+    private static Button FindButton(DependencyObject parent)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(parent, i);
+            Button result = child as Button ?? FindButton(child);
+            if (result != null) return result;
+        }
+        return null;
+    }
+
+    private static void RaiseClick(Button button)
+    {
+        Require(button != null && button.IsEnabled, "Expected an enabled action button");
+        Dispatcher.CurrentDispatcher.BeginInvoke(new Action(delegate { button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }));
+        Pump();
+    }
+
+    private static void PumpUntil(Func<bool> done)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(8);
+        while (!done() && DateTime.UtcNow < deadline) { Pump(); Thread.Sleep(10); }
+        Require(done(), "UI worker did not reach the expected state");
+    }
+
+    private static void CheckQuotaReset(MainWindow window)
+    {
+        object service = Field(window, "service").GetValue(window);
+        int generation = (int)service.GetType().GetProperty("Generation").GetValue(service, null);
+        Type snapshotType = typeof(MainWindow).Assembly.GetType("CodexUsageMonitor.UsageSnapshot", true);
+        object snapshot = Activator.CreateInstance(snapshotType, true);
+        snapshotType.GetProperty("PlanType").SetValue(snapshot, "old-plan", null);
+        snapshotType.GetProperty("UnlimitedCredits").SetValue(snapshot, true, null);
+        snapshotType.GetProperty("FetchedAt").SetValue(snapshot, DateTimeOffset.UtcNow, null);
+        Type argsType = typeof(MainWindow).Assembly.GetType("CodexUsageMonitor.UsageSnapshotEventArgs", true);
+        object oldArgs = Activator.CreateInstance(argsType, snapshot, generation);
+        MethodInfo changed = window.GetType().GetMethod("Service_SnapshotChanged", PrivateInstance);
+        changed.Invoke(window, new object[] { service, oldArgs });
+        Pump();
+        var tray = (Forms.NotifyIcon)Field(window, "trayIcon").GetValue(window);
+        Require(((TextBlock)window.FindName("MiniRemainingText")).Text == "∞" && tray.Text.Contains("100%"),
+            "Starting account has a visible quota on the mini panel and tray");
+
+        changed.Invoke(window, new object[] { service, oldArgs }); // Queued before the identity change.
+        ((IDisposable)service.GetType().GetMethod("PauseForAccountSwitch").Invoke(service, null)).Dispose();
+        changed.Invoke(window, new object[] { service, oldArgs }); // Arrived late from the old client.
+        Pump();
+        Require(((TextBlock)window.FindName("RemainingText")).Text == "--%" &&
+                ((TextBlock)window.FindName("MiniRemainingText")).Text == "--" &&
+                ((ProgressBar)window.FindName("UsageProgress")).Value == 0 &&
+                ((TextBlock)window.FindName("PlanText")).Text == string.Empty && !tray.Text.Contains("100%"),
+            "New identity clears the expanded, mini and tray quotas and rejects previous-generation updates");
+        Pass("identity change clears every quota surface and rejects late results");
+
+        generation = (int)service.GetType().GetProperty("Generation").GetValue(service, null);
+        var bucket = new Dictionary<string, object> { { "planType", "plus" }, { "individualLimit",
+            new Dictionary<string, object> { { "remainingPercent", 42 } } } };
+        var result = new Dictionary<string, object> { { "rateLimits", bucket } };
+        var parser = typeof(MainWindow).Assembly.GetType("CodexUsageMonitor.RateLimitParser").GetMethod("Parse");
+        snapshot = parser.Invoke(null, new object[] { result });
+        changed.Invoke(window, new object[] { service, Activator.CreateInstance(argsType, snapshot, generation) });
+        Pump();
+        Require(((TextBlock)window.FindName("RemainingText")).Text == "42%" &&
+                ((TextBlock)window.FindName("MiniRemainingText")).Text == "42" && tray.Text.Contains("42%") &&
+                ((TextBlock)window.FindName("PrimaryWindowText")).Text.Contains("个人额度"),
+            "Personal-only quota appears in the expanded, compact and tray displays");
+        bucket.Remove("individualLimit");
+        snapshot = parser.Invoke(null, new object[] { result });
+        changed.Invoke(window, new object[] { service, Activator.CreateInstance(argsType, snapshot, generation) });
+        Pump();
+        Require(((TextBlock)window.FindName("RemainingText")).Text == "--%" &&
+                ((TextBlock)window.FindName("MiniRemainingText")).Text == "--" && !tray.Text.Contains("42%") &&
+                ((TextBlock)window.FindName("PrimaryWindowText")).Text.Contains("暂未提供") &&
+                ((TextBlock)window.FindName("PlanText")).Text.Contains("PLUS"),
+            "A successful snapshot without windows clears the old percentage and keeps the available plan");
+        Pass("personal-only and unavailable windows on all quota surfaces");
+    }
+
     private static void CheckDockActions(MainWindow window)
     {
         new WindowInteropHelper(window).EnsureHandle();
@@ -154,6 +427,41 @@ internal static class WindowInteractionTests
         });
         Require(!(bool)Field(window, "waitForHoverExit").GetValue(window), "Leaving enables the next hover");
         Pass("fresh hover enabled after pointer exit");
+    }
+
+    private static void CheckCardOrder(ChatPanel panel)
+    {
+        Assembly app = typeof(ChatPanel).Assembly;
+        Type itemType = app.GetType("CodexUsageMonitor.RunningSession", true);
+        Type sessionType = app.GetType("CodexUsageMonitor.LocalSession", true);
+        Type metricsType = app.GetType("CodexUsageMonitor.SessionMetrics", true);
+        object metrics = Activator.CreateInstance(metricsType);
+        PropertyInfo samples = metricsType.GetProperty("Samples");
+        samples.SetValue(metrics, Activator.CreateInstance(samples.PropertyType), null);
+        MethodInfo update = typeof(ChatPanel).GetMethod("UpdateCards", PrivateInstance);
+        IList cards = (IList)Field(panel, "cards").GetValue(panel);
+        object older = null;
+        foreach (string[] order in new[] { new[] { "old", "recent", "expired" }, new[] { "new", "recent", "old" } })
+        {
+            Array rows = Array.CreateInstance(itemType, order.Length);
+            for (int index = 0; index < order.Length; index++)
+            {
+                object session = Activator.CreateInstance(sessionType);
+                sessionType.GetProperty("Id").SetValue(session, order[index], null);
+                object item = Activator.CreateInstance(itemType);
+                itemType.GetProperty("Session").SetValue(item, session, null);
+                itemType.GetProperty("Metrics").SetValue(item, metrics, null);
+                rows.SetValue(item, index);
+            }
+            update.Invoke(panel, new object[] { rows });
+            Require(cards.Count == order.Length, "Expired session cards survived refresh");
+            for (int index = 0; index < order.Length; index++)
+                Require((string)cards[index].GetType().GetProperty("Id").GetValue(cards[index], null) == order[index],
+                    "Displayed session order differs from the refreshed catalog");
+            if (older == null) older = cards[0];
+            else Require(ReferenceEquals(older, cards[2]), "A reordered session lost its bound card");
+        }
+        Pass("session order, removal and card identity across refresh");
     }
 
     private static void CheckCardScrolling(MainWindow window)
@@ -261,7 +569,7 @@ internal static class WindowInteractionTests
                         edge == "Top" ? rect.Top + 6 * scale - area.Top : rect.Bottom - 6 * scale - area.Bottom;
                     Require(Math.Abs(gap) <= 1, "Visible compact edge left the work area");
 
-                    foreach (string tab in new[] { "QuotaTab", "ChatTab" })
+                    foreach (string tab in new[] { "QuotaTab", "ChatTab", "AccountsTab" })
                     {
                         ((Button)window.FindName(tab)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                         Call(window, "ShowExpandedPanel");
@@ -270,8 +578,9 @@ internal static class WindowInteractionTests
                         Thickness surfaceMargin = ((Grid)window.FindName("WindowSurface")).Margin;
                         double chromeHeight = ((Grid)window.FindName("FullPanel")).RowDefinitions[0].Height.Value +
                             surfaceMargin.Top + surfaceMargin.Bottom + border.BorderThickness.Top + border.BorderThickness.Bottom;
-                        double height = tab == "QuotaTab" ? 326 : Math.Min(
-                            ((ChatPanel)window.FindName("ChatView")).PreferredHeight + chromeHeight, available);
+                        double preferred = tab == "AccountsTab" ? ((AccountsPanel)window.FindName("AccountsView")).PreferredHeight :
+                            ((ChatPanel)window.FindName("ChatView")).PreferredHeight;
+                        double height = tab == "QuotaTab" ? 326 : Math.Min(preferred + chromeHeight, available);
                         CheckNativeSize(window, handle, scale, 520, height);
                         ArrangeRoot(window, root);
                         Require(Math.Abs(border.ActualWidth - 492) <= 1, "Tabs must have equal visible width");
@@ -363,6 +672,8 @@ internal static class WindowInteractionTests
     private struct NativeRect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr handle, out NativeRect rect);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr handle);
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr handle);
     [DllImport("user32.dll")]

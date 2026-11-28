@@ -253,6 +253,13 @@ namespace CodexUsageMonitor
                 List<string> lines = new List<string>();
                 new IncrementalJsonlReader(true).Read(path, lines.Add, () => lines.Clear(), () => { });
                 Assert(lines.SequenceEqual(new[] { "latest" }), "history was not skipped");
+                const string first = "first complete record\n";
+                string tail = first + new string('y', 1024 * 1024 - first.Length - 1) + "\n";
+                File.WriteAllText(path, "older record\n" + tail);
+                lines.Clear();
+                new IncrementalJsonlReader(true).Read(path, lines.Add, () => lines.Clear(), () => { });
+                Assert(lines.Count == 2 && lines[0] == first.TrimEnd('\n'),
+                    "complete record at the tail boundary was discarded");
             });
         }
 
