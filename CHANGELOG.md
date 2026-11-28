@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.0.0
+
+- The Accounts tab saves and switches local Codex logins. It preserves renewed credentials and restores each account's desktop pet. The active account shows its full email address.
+- Switching accounts immediately clears the old quota. An expired login also clears it. Temporary network failures keep the last reading for the current account.
+- Recover from damaged pet preferences using the account's native history. Recheck the effective credential store before saving or switching.
+- Restore edge snapping on startup, reorder session cards as activity changes, and retain complete records at the log reader's size boundary.
+
+## 1.3.3
+
+- Restore the desktop pet selected by each account when switching. Existing accounts can recover their selection from Codex's per-user pet history. A switch interrupted after sign-in can finish restoring the pet with **重新应用**.
+
+## 1.3.2
+
+- Preserve renewed credentials across account switches when refresh timestamps are missing or equal. An unreadable profile can be recovered from its encrypted previous copy or a new login while other accounts remain available.
+- Retry brief Windows file-sharing conflicts during account switches and recheck the active credentials before each replacement.
+- Check the account ID on quota replies when the CLI supplies it. Show valid personal spending limits and handle accounts without time-window data.
+- Use the official CLI to resolve the credential store and start app-server using its default stdio transport for compatibility with older releases.
+
+## 1.3.1
+
+- Show the full email for the active ChatGPT account and keep other accounts masked. Updated the account list and tab navigation for the compact desktop panel.
+- Restore the edge handle at Windows sign-in when edge snapping is enabled, including the first start with no saved edge.
+
+## 1.3.0
+
+- Added an Accounts tab for saving the current Codex login, adding a login through the official CLI, and switching between local profiles protected by Windows DPAPI.
+- Refresh quota with a new app-server connection when credentials change. Clear the previous account's quota from the panel, compact view and tray while the new account is loading.
+- Keep sandbox configuration and project data in the existing Codex home when switching. Active external Codex clients must exit before the switch.
+
 ## 1.2.0 — 2026-11-05
 
 - Added running-session cards with response speed, input, cached input, output and reasoning Token totals, using the current Codex sidebar names and filtering removed sessions.

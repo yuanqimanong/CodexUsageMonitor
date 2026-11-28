@@ -16,6 +16,7 @@ namespace CodexUsageMonitor
         public bool? EdgeSnapEnabled { get; set; }
         public string CodexDataDirectory { get; set; }
         public bool ChatView { get; set; }
+        public string ActiveTab { get; set; }
         public string DockEdge { get; set; }
         public double? DockAnchorRatio { get; set; }
 

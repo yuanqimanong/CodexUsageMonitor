@@ -1,0 +1,317 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace CodexUsageMonitor
+{
+    internal static class QuotaAccountTests
+    {
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+
+        private static int Main(string[] args)
+        {
+            if (args.Length > 0 && args[0] == "app-server")
+                return args.Length == 1 ? FakeServer() : 2; // Older CLIs reject the --stdio alias.
+            string home = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "quota-fixture-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(home);
+            try
+            {
+                Environment.SetEnvironmentVariable("CODEX_HOME", home);
+                Environment.SetEnvironmentVariable("CODEX_USAGE_MONITOR_CODEX_EXE", Assembly.GetExecutingAssembly().Location);
+                Environment.SetEnvironmentVariable("CODEX_ACCESS_TOKEN", "test-only-environment-override");
+                CheckMalformedResponses();
+                CheckFinalResponseBeforeExit(home);
+                Run(home);
+                Console.WriteLine("PASS response ownership, mismatch backoff, missing owner, personal/no-window quota, malformed responses, late replies, final reply before EOF, offline cache, revoked login, recovery, profile switch, API key, keyring and logout");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex);
+                return 1;
+            }
+            finally
+            {
+                Directory.Delete(home, true);
+            }
+        }
+
+        private static void CheckFinalResponseBeforeExit(string home)
+        {
+            SetLogin(home, "A");
+            string mode = Path.Combine(home, "response-mode");
+            File.WriteAllText(mode, "final-response");
+            using (var client = new AppServerClient())
+            {
+                client.RateLimitsUpdated += delegate
+                {
+                    int pid = int.Parse(File.ReadAllText(Path.Combine(home, "server-pid")));
+                    using (var server = Process.GetProcessById(pid))
+                    {
+                        // Hold the stdout reader until the server has written its reply and exited.
+                        File.WriteAllText(Path.Combine(home, "reader-busy"), "");
+                        if (!server.WaitForExit(3000)) throw new TimeoutException("fake server exit");
+                        client.ClosedWaitHandle.WaitOne(250);
+                    }
+                };
+                client.Start(home);
+                var response = client.ReadRateLimits(TimeSpan.FromSeconds(5));
+                if (RateLimitParser.Parse(response).MostConstrainedWindow.RemainingPercent != 87 ||
+                    !client.ClosedWaitHandle.WaitOne(3000))
+                    throw new Exception("Final quota reply or subsequent EOF was lost.");
+            }
+            File.Delete(mode);
+        }
+
+        private static void Run(string home)
+        {
+            var accounts = new AccountProfileService(home, Path.Combine(home, "vault"), delegate { }, null);
+            SetLogin(home, "C");
+            accounts.SaveCurrent();
+            string accountC = AccountProfileService.GetActiveIdentity();
+            SetLogin(home, "A");
+            object gate = new object();
+            int? remaining = null;
+            bool lateResultAccepted = false;
+            MonitorStatus status = null;
+            UsageSnapshot latest = null;
+            bool wrongOwnerAccepted = false;
+            var mismatches = new List<DateTime>();
+            using (UsageMonitorService service = new UsageMonitorService())
+            {
+                service.SnapshotChanged += delegate(object sender, UsageSnapshotEventArgs args)
+                {
+                    lock (gate)
+                    {
+                        latest = args.Snapshot;
+                        RateWindow displayed = latest == null ? null : latest.MostConstrainedWindow;
+                        remaining = displayed == null ? (int?)null : displayed.RemainingPercent;
+                        if (remaining == 3) lateResultAccepted = true;
+                        if (remaining == 2) wrongOwnerAccepted = true;
+                    }
+                };
+                service.StatusChanged += delegate(object sender, MonitorStatusEventArgs args)
+                {
+                    lock (gate)
+                    {
+                        status = args.Status;
+                        if (status.Message.Contains("属于其他账号")) mismatches.Add(DateTime.UtcNow);
+                    }
+                };
+                service.Start();
+                WaitFor(delegate { lock (gate) return remaining == 87; }, "initial A quota");
+
+                string mode = Path.Combine(home, "response-mode");
+                File.WriteAllText(mode, "offline");
+                service.Refresh();
+                WaitFor(delegate { lock (gate) return status.IsStale && remaining == 87; }, "offline preserves A's last quota");
+                File.WriteAllText(mode, "revoked");
+                service.Refresh();
+                WaitFor(delegate { lock (gate) return status.Message.Contains("登录"); }, "server rejects unchanged credentials");
+                lock (gate) if (remaining != null || status.IsStale)
+                    throw new Exception("The rejected login retained its cached quota.");
+                File.Delete(mode);
+                service.Refresh();
+                WaitFor(delegate { lock (gate) return remaining == 87 && status.IsConnected; }, "A recovers after authentication error");
+
+                File.WriteAllText(mode, "wrong-owner");
+                service.Refresh();
+                WaitFor(delegate { lock (gate) return mismatches.Count >= 2; }, "rejected owner on two consecutive connections");
+                lock (gate)
+                {
+                    if (latest != null || status.IsStale || wrongOwnerAccepted)
+                        throw new Exception("Mismatched response published or retained cached quota.");
+                    if ((mismatches[1] - mismatches[0]).TotalMilliseconds < 700)
+                        throw new Exception("Mismatched responses led to immediate repeated reconnections.");
+                }
+                File.WriteAllText(mode, "legacy"); // Older responses lack accountId.
+                WaitFor(delegate { lock (gate) return remaining == 87; }, "recovery without switching files");
+                File.WriteAllText(mode, "personal");
+                service.Refresh();
+                WaitFor(delegate { lock (gate) return remaining == 42 && status.IsConnected; }, "personal limit without time windows");
+                File.WriteAllText(mode, "no-windows");
+                service.Refresh();
+                WaitFor(delegate { lock (gate) return latest != null && latest.PlanType == "plus" &&
+                    remaining == null && status.IsConnected && !status.IsStale; }, "successful quota response without windows clears previous percentage");
+                File.Delete(mode);
+
+                File.WriteAllText(Path.Combine(home, "hold"), "");
+                service.Refresh();
+                WaitFor(delegate { return File.Exists(Path.Combine(home, "pending")); }, "pending A query");
+                File.WriteAllText(Path.Combine(home, "offline"), "");
+                SetLogin(home, "B");
+                File.Delete(Path.Combine(home, "hold"));
+                WaitFor(delegate
+                {
+                    lock (gate) return remaining == null && status != null && !status.IsStale && status.Message.Contains("重试");
+                }, "B offline clears A's cached quota");
+                lock (gate) if (lateResultAccepted) throw new Exception("An obsolete A reply updated the snapshot.");
+                File.Delete(Path.Combine(home, "offline"));
+                service.Refresh();
+                WaitFor(delegate { lock (gate) return remaining == 34; }, "B quota after recovery");
+
+                int previousGeneration = service.Generation;
+                SetLogin(home, "B", true);
+                WaitFor(delegate { lock (gate) return remaining == 72 && service.Generation != previousGeneration; },
+                    "fresh credentials for the same account");
+
+                using (service.PauseForAccountSwitch())
+                {
+                    lock (gate) if (remaining != null) throw new Exception("Quota was not cleared before switch.");
+                    // The stub keeps this file locked for its entire lifetime.
+                    using (File.Open(Path.Combine(home, "process.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                    accounts.Switch(accountC);
+                    if (AccountProfileService.GetActiveIdentity() != accountC || !accounts.ListAccounts()[0].IsSaved)
+                        throw new Exception("Switch did not activate the saved profile.");
+                }
+                WaitFor(delegate { lock (gate) return remaining == 56; }, "C quota after protected switch");
+
+                SetLogin(home, "key");
+                WaitFor(delegate { lock (gate) return remaining == null && status.Message.Contains("API key"); },
+                    "external switch to API key without a manual refresh");
+                // A legacy file must not override the auth store that the official CLI actually uses.
+                string config = Path.Combine(home, "config.toml");
+                File.WriteAllText(config, "cli_auth_credentials_store = \"keyring\"");
+                WaitFor(delegate { lock (gate) return remaining == 56; }, "keyring overrides the stale API key file");
+                File.Delete(config);
+                SetLogin(home, null);
+                WaitFor(delegate { lock (gate) return remaining == null && status.Message.Contains("登录"); },
+                    "logout without a manual refresh");
+            }
+        }
+
+        private static void SetLogin(string home, string account, bool renewed = false)
+        {
+            string path = Path.Combine(home, "auth.json");
+            if (account == null) { File.Delete(path); return; }
+            string payload = "{\"sub\":\"user-" + account + "\",\"email\":\"fixture@example.test\"}";
+            string token = "eyJhbGciOiJub25lIn0." + Convert.ToBase64String(Encoding.UTF8.GetBytes(payload))
+                .TrimEnd('=').Replace('+', '-').Replace('/', '_') + ".fixture";
+            string contents = account == "key" ? "{\"auth_mode\":\"apikey\",\"OPENAI_API_KEY\":\"test-key\"}" :
+                Json.Serialize(new { auth_mode = "chatgpt", tokens = new { id_token = token,
+                    access_token = token, refresh_token = renewed ? "fixture-renewed" : "fixture-refresh", account_id = account } });
+            string temporary = path + ".new";
+            File.WriteAllText(temporary, contents);
+            if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
+        }
+
+        private static void WaitFor(Func<bool> predicate, string description)
+        {
+            Stopwatch clock = Stopwatch.StartNew();
+            while (!predicate())
+            {
+                if (clock.Elapsed.TotalSeconds > 12) throw new TimeoutException(description);
+                Thread.Sleep(25);
+            }
+        }
+
+        private static void CheckMalformedResponses()
+        {
+            var unavailable = Json.Deserialize<Dictionary<string, object>>("{\"rateLimits\":{}}");
+            if (RateLimitParser.Parse(unavailable).MostConstrainedWindow != null)
+                throw new Exception("No-window quota unexpectedly has a percentage.");
+            foreach (string invalid in new[] { "{}", "{\"rateLimits\":null}", "{\"rateLimits\":false}",
+                "{\"rateLimits\":{\"primary\":[]}}", "{\"rateLimits\":{\"primary\":{}}}",
+                "{\"rateLimits\":{\"individualLimit\":{\"remainingPercent\":\"unknown\"}}}" })
+            {
+                try { RateLimitParser.Parse(Json.Deserialize<Dictionary<string, object>>(invalid)); }
+                catch (InvalidOperationException) { continue; }
+                throw new Exception("Malformed RPC was accepted: " + invalid);
+            }
+        }
+
+        // Model a real long-lived server that binds its identity when launched.
+        private static int FakeServer()
+        {
+            string home = Environment.GetEnvironmentVariable("CODEX_HOME");
+            if (Environment.GetEnvironmentVariable("CODEX_ACCESS_TOKEN") != null ||
+                !string.Equals(Directory.GetCurrentDirectory(), home, StringComparison.OrdinalIgnoreCase)) return 2;
+            FileStream quotaLock = null;
+            try
+            {
+                string path = Path.Combine(home, "auth.json");
+                string account = null;
+                bool renewed = false;
+                if (File.Exists(path))
+                {
+                    var auth = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
+                    var tokens = JsonValue.AsObject(JsonValue.Get(auth, "tokens"));
+                    if (tokens != null)
+                    {
+                        account = JsonValue.GetString(tokens, "account_id");
+                        renewed = JsonValue.GetString(tokens, "refresh_token") == "fixture-renewed";
+                    }
+                }
+                if (File.Exists(Path.Combine(home, "config.toml"))) account = "C";
+                string line;
+                while ((line = Console.ReadLine()) != null)
+                {
+                    var request = Json.Deserialize<Dictionary<string, object>>(line);
+                    object id;
+                    if (!request.TryGetValue("id", out id)) continue;
+                    if (Equals(request["method"], "initialize"))
+                        Console.WriteLine(Json.Serialize(new { id = id, result = new { } }));
+                    else if (Equals(request["method"], "config/read"))
+                    {
+                        string pathToConfig = Path.Combine(home, "config.toml");
+                        string store = File.Exists(pathToConfig) ? "keyring" : "file";
+                        var layer = new { name = new { type = "user", file = pathToConfig }, version = "quota-fixture-v1", config = new { } };
+                        Console.WriteLine(Json.Serialize(new { id = id, result = new {
+                            config = new { cli_auth_credentials_store = store }, layers = new[] { layer } } }));
+                    }
+                    else if (Equals(request["method"], "account/rateLimits/read"))
+                    {
+                        if (quotaLock == null)
+                            quotaLock = File.Open(Path.Combine(home, "process.lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+                        int used = renewed ? 28 : account == "A" ? 13 : account == "B" ? 66 : 44;
+                        if (File.Exists(Path.Combine(home, "hold")))
+                        {
+                            File.WriteAllText(Path.Combine(home, "pending"), "");
+                            WaitFor(delegate { return !File.Exists(Path.Combine(home, "hold")); }, "release delayed reply");
+                            used = 97;
+                        }
+                        if (account == null || (account == "B" && File.Exists(Path.Combine(home, "offline"))))
+                            Console.WriteLine(Json.Serialize(new { id = id, error = new { message = account == null ? "401" : "offline" } }));
+                        else
+                        {
+                            string modePath = Path.Combine(home, "response-mode");
+                            string mode = File.Exists(modePath) ? File.ReadAllText(modePath) : null;
+                            if (mode == "revoked" || mode == "offline")
+                            {
+                                Console.WriteLine(Json.Serialize(new { id = id, error = new {
+                                    code = mode == "revoked" ? 401 : 503, message = mode } }));
+                                continue;
+                            }
+                            if (mode == "final-response")
+                            {
+                                File.WriteAllText(Path.Combine(home, "server-pid"), Process.GetCurrentProcess().Id.ToString());
+                                Console.WriteLine(Json.Serialize(new { method = "account/rateLimits/updated" }));
+                                WaitFor(delegate { return File.Exists(Path.Combine(home, "reader-busy")); }, "busy stdout reader");
+                            }
+                            if (mode == "wrong-owner")
+                                Console.WriteLine(Json.Serialize(new { method = "account/rateLimits/updated" }));
+                            var result = new Dictionary<string, object>();
+                            if (mode != "legacy")
+                                result["accountId"] = mode == "wrong-owner" ? "other-workspace" : account;
+                            if (mode == "personal")
+                                result["rateLimits"] = new { individualLimit = new { remainingPercent = 42, used = 58, limit = 100, resetsAt = 1800000000 } };
+                            else if (mode == "no-windows")
+                                result["rateLimits"] = new { planType = "plus", primary = (object)null, secondary = (object)null };
+                            else
+                                result["rateLimits"] = new { primary = new { usedPercent = mode == "wrong-owner" ? 98 : used, windowDurationMins = 300 } };
+                            Console.WriteLine(Json.Serialize(new { id = id, result = result }));
+                            if (mode == "final-response") return 0;
+                        }
+                    }
+                }
+            }
+            finally { if (quotaLock != null) quotaLock.Dispose(); }
+            return 0;
+        }
+    }
+}

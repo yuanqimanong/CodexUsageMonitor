@@ -17,7 +17,7 @@ if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
 if ($Background) {
     $process = Start-Process `
         -FilePath $executable `
-        -ArgumentList '--background' `
+        -ArgumentList '--tray-only' `
         -PassThru
 }
 else {

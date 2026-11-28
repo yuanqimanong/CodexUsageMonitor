@@ -29,16 +29,6 @@ namespace CodexUsageMonitor
                     graphics.DrawPath(border, tile);
                 }
 
-                int remaining = Math.Max(
-                    0,
-                    Math.Min(100, remainingPercent ?? 62));
-                Color accent = remainingPercent.HasValue
-                    ? requestedAccent ?? GetAccentColor(remaining)
-                    : Color.FromArgb(126, 139, 151);
-                float remainingSweep = Math.Max(
-                    5,
-                    (float)(remaining * 2.7));
-
                 using (Pen used = new Pen(
                     remainingPercent.HasValue
                         ? Color.FromArgb(255, 50, 183)
@@ -50,18 +40,16 @@ namespace CodexUsageMonitor
                     graphics.DrawArc(used, 6.5f, 6.5f, 19, 19, 135, 270);
                 }
 
-                using (Pen progress = new Pen(accent, 3.5f))
+                if (remainingPercent.HasValue)
                 {
-                    progress.StartCap = LineCap.Round;
-                    progress.EndCap = LineCap.Round;
-                    graphics.DrawArc(
-                        progress,
-                        6.5f,
-                        6.5f,
-                        19,
-                        19,
-                        135,
-                        remainingSweep);
+                    int remaining = Math.Max(0, Math.Min(100, remainingPercent.Value));
+                    using (Pen progress = new Pen(requestedAccent ?? GetAccentColor(remaining), 3.5f))
+                    {
+                        progress.StartCap = LineCap.Round;
+                        progress.EndCap = LineCap.Round;
+                        graphics.DrawArc(progress, 6.5f, 6.5f, 19, 19, 135,
+                            Math.Max(5, (float)(remaining * 2.7)));
+                    }
                 }
 
                 using (Pen prompt = new Pen(

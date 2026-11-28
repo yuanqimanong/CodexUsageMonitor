@@ -8,6 +8,20 @@ using System.Web.Script.Serialization;
 
 namespace CodexUsageMonitor
 {
+    internal sealed class DesktopPetConfig
+    {
+        internal DesktopPetConfig(string filePath, string version, string selection)
+        {
+            FilePath = filePath;
+            Version = version;
+            Selection = selection;
+        }
+
+        public string FilePath { get; private set; }
+        public string Version { get; private set; }
+        public string Selection { get; private set; }
+    }
+
     internal sealed class AppServerClient : IDisposable
     {
         private const int MaximumMessageLength = 4 * 1024 * 1024;
@@ -21,6 +35,7 @@ namespace CodexUsageMonitor
         private readonly ManualResetEvent closedEvent = new ManualResetEvent(false);
 
         private Process process;
+        private string userConfigPath;
         private StreamWriter input;
         private Thread outputThread;
         private Thread errorThread;
@@ -58,6 +73,11 @@ namespace CodexUsageMonitor
 
         public void Start()
         {
+            Start(null);
+        }
+
+        public void Start(string codexHome)
+        {
             ThrowIfDisposed();
             if (process != null)
             {
@@ -68,7 +88,8 @@ namespace CodexUsageMonitor
             ProcessStartInfo startInfo = new ProcessStartInfo
             {
                 FileName = codexPath,
-                Arguments = "app-server --stdio",
+                // Stdio is the default transport, including on CLIs predating the --stdio alias.
+                Arguments = "app-server",
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden,
@@ -78,11 +99,19 @@ namespace CodexUsageMonitor
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8
             };
+            if (codexHome != null)
+            {
+                userConfigPath = Path.Combine(Path.GetFullPath(codexHome), "config.toml");
+                startInfo.EnvironmentVariables["CODEX_HOME"] = codexHome;
+                startInfo.WorkingDirectory = codexHome;
+            }
+            // Query the desktop login even when the monitor was launched from a developer shell.
+            startInfo.EnvironmentVariables.Remove("OPENAI_API_KEY");
+            startInfo.EnvironmentVariables.Remove("CODEX_API_KEY");
+            startInfo.EnvironmentVariables.Remove("CODEX_ACCESS_TOKEN");
 
             process = new Process();
             process.StartInfo = startInfo;
-            process.EnableRaisingEvents = true;
-            process.Exited += HandleProcessExited;
 
             try
             {
@@ -158,6 +187,72 @@ namespace CodexUsageMonitor
             return Call("account/rateLimits/read", null, timeout);
         }
 
+        public string ReadCredentialStore()
+        {
+            var result = Call("config/read", new Dictionary<string, object> { { "includeLayers", false } },
+                TimeSpan.FromSeconds(8));
+            var config = JsonValue.AsObject(JsonValue.Get(result, "config"));
+            object value;
+            if (config == null || !config.TryGetValue("cli_auth_credentials_store", out value))
+                throw new InvalidOperationException("Codex 未返回凭据存储配置。");
+            // Older Codex releases serialize an unset option as null. Their documented
+            // AuthCredentialsStoreMode default is file; a missing property is not a valid response.
+            if (value == null) return "file";
+            string store = value as string;
+            if (string.IsNullOrWhiteSpace(store))
+                throw new InvalidOperationException("Codex 未返回实际使用的凭据存储方式。");
+            return store;
+        }
+
+        public DesktopPetConfig ReadDesktopPetConfig()
+        {
+            var result = Call("config/read", new Dictionary<string, object> { { "includeLayers", true } },
+                TimeSpan.FromSeconds(8));
+            // Older official CLIs omit desktop settings from the merged config. The raw user
+            // layer contains both the TOML value and the version required for a guarded write.
+            var layers = JsonValue.Get(result, "layers") as object[];
+            if (layers != null && userConfigPath != null)
+            {
+                foreach (object item in layers)
+                {
+                    var layer = JsonValue.AsObject(item);
+                    var name = JsonValue.AsObject(JsonValue.Get(layer, "name"));
+                    if (JsonValue.Get(name, "type") as string != "user" || JsonValue.Get(name, "profile") != null ||
+                        !string.Equals(JsonValue.Get(name, "file") as string, userConfigPath, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var config = JsonValue.AsObject(JsonValue.Get(layer, "config"));
+                    string version = JsonValue.Get(layer, "version") as string;
+                    if (config == null || string.IsNullOrWhiteSpace(version) || JsonValue.Get(layer, "disabledReason") != null)
+                        break;
+                    object rawDesktop = JsonValue.Get(config, "desktop");
+                    var desktop = JsonValue.AsObject(rawDesktop);
+                    object value = JsonValue.Get(desktop, "selected-avatar-id");
+                    if ((rawDesktop != null && desktop == null) || (value != null && !(value is string)))
+                        break;
+                    return new DesktopPetConfig(userConfigPath, version, (string)value);
+                }
+            }
+            throw new InvalidOperationException("Codex 未返回可用的用户宠物配置。");
+        }
+
+        public DesktopPetConfig WriteDesktopPetSelection(DesktopPetConfig expected, string selection)
+        {
+            if (expected == null || userConfigPath == null ||
+                !string.Equals(expected.FilePath, userConfigPath, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("宠物配置不属于当前 Codex 目录。");
+            var result = Call("config/value/write", new Dictionary<string, object>
+            {
+                { "keyPath", "desktop.selected-avatar-id" }, { "value", selection }, { "mergeStrategy", "replace" },
+                { "filePath", userConfigPath }, { "expectedVersion", expected.Version }
+            }, TimeSpan.FromSeconds(8));
+            string version = JsonValue.Get(result, "version") as string;
+            string status = JsonValue.Get(result, "status") as string;
+            if ((status != "ok" && status != "okOverridden") || string.IsNullOrWhiteSpace(version) ||
+                !string.Equals(JsonValue.Get(result, "filePath") as string, userConfigPath, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Codex 未确认宠物配置写入结果。");
+            return new DesktopPetConfig(userConfigPath, version, selection);
+        }
+
         private Dictionary<string, object> Call(
             string method,
             object parameters,
@@ -165,9 +260,12 @@ namespace CodexUsageMonitor
         {
             ThrowIfDisposed();
             long id = Interlocked.Increment(ref nextRequestId);
-            PendingRequest request = new PendingRequest();
+            PendingRequest request;
             lock (pendingGate)
             {
+                if (closedSignaled != 0)
+                    throw new IOException("The Codex app-server connection closed.");
+                request = new PendingRequest();
                 pending.Add(id, request);
             }
 
@@ -268,6 +366,7 @@ namespace CodexUsageMonitor
             }
             finally
             {
+                // Process exit can precede the last buffered reply. Signal closure after stdout drains.
                 SignalClosed();
             }
         }
@@ -347,7 +446,7 @@ namespace CodexUsageMonitor
             }
             catch (Exception)
             {
-                // Connection health is determined by stdout and process exit.
+                // Connection health is determined by stdout.
             }
         }
 
@@ -410,27 +509,17 @@ namespace CodexUsageMonitor
                 : code + " — " + message;
         }
 
-        private void HandleProcessExited(object sender, EventArgs eventArgs)
-        {
-            SignalClosed();
-        }
-
         private void SignalClosed()
         {
-            if (Interlocked.CompareExchange(
-                ref closedSignaled,
-                1,
-                0) == 0)
+            lock (pendingGate)
             {
+                if (closedSignaled != 0) return;
+                closedSignaled = 1;
                 closedEvent.Set();
                 FailPending(new IOException("The Codex app-server connection closed."));
-
-                EventHandler handler = ConnectionClosed;
-                if (handler != null)
-                {
-                    handler(this, EventArgs.Empty);
-                }
             }
+            EventHandler handler = ConnectionClosed;
+            if (handler != null) handler(this, EventArgs.Empty);
         }
 
         private void FailPending(Exception error)
@@ -474,6 +563,12 @@ namespace CodexUsageMonitor
 
             SignalClosed();
             DisposeProcess();
+        }
+
+        // The worker owns process creation and disposal. Other threads only wake its RPC.
+        public void InterruptQueries()
+        {
+            SignalClosed();
         }
 
         public void Dispose()
@@ -523,7 +618,6 @@ namespace CodexUsageMonitor
             {
                 try
                 {
-                    candidate.Exited -= HandleProcessExited;
                     if (!candidate.HasExited)
                     {
                         if (!candidate.WaitForExit(750))

@@ -1,139 +1,297 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 
 namespace CodexUsageMonitor
 {
     internal sealed class UsageMonitorService : IDisposable
     {
+        private readonly object gate = new object();
         private readonly ManualResetEvent stopEvent = new ManualResetEvent(false);
         private readonly AutoResetEvent refreshEvent = new AutoResetEvent(false);
         private readonly Random random = new Random();
+        private readonly string codexHome = Path.GetFullPath(LocalSessionReader.DefaultHome());
         private Thread worker;
-        private volatile AppServerClient activeClient;
-        private int disposeState;
+        private Timer accountTimer;
+        private AppServerClient activeClient;
+        private int activeClientGeneration;
+        private int generation;
+        private bool probingCredentials;
+        private bool paused;
+        private bool disposed;
+        private string credentialRevision;
+        private long authWriteTime;
+        private long configWriteTime;
+        private DateTime verifyIdentityBy;
         private UsageSnapshot lastSnapshot;
 
         public event EventHandler<UsageSnapshotEventArgs> SnapshotChanged;
         public event EventHandler<MonitorStatusEventArgs> StatusChanged;
 
+        public int Generation { get { return Thread.VolatileRead(ref generation); } }
+
         public void Start()
         {
-            if (Interlocked.CompareExchange(ref disposeState, 0, 0) != 0)
+            lock (gate)
             {
-                throw new ObjectDisposedException(GetType().FullName);
+                if (disposed) throw new ObjectDisposedException(GetType().FullName);
+                if (worker != null) return;
+                worker = new Thread(Run) { IsBackground = true, Name = "Codex Usage Monitor Service" };
+                worker.Start();
+                accountTimer = new Timer(delegate { CheckCredentials(skipBusy: true); }, null, 2000, 2000);
             }
-
-            if (worker != null)
-            {
-                return;
-            }
-
-            worker = new Thread(Run);
-            worker.IsBackground = true;
-            worker.Name = "Codex Usage Monitor Service";
-            worker.Start();
         }
 
         public void Refresh()
         {
-            if (Interlocked.CompareExchange(ref disposeState, 0, 0) == 0)
+            lock (gate)
             {
+                if (!disposed) refreshEvent.Set();
+            }
+        }
+
+        // Perform credential writes while the old app-server is fully stopped. This also
+        // prevents an in-flight OAuth renewal from writing the old login back after a switch.
+        public IDisposable PauseForAccountSwitch()
+        {
+            lock (gate)
+            {
+                if (disposed) throw new ObjectDisposedException(GetType().FullName);
+                if (paused) throw new InvalidOperationException("账号切换正在进行。");
+                paused = true;
+                InvalidateLocked("正在切换账号…");
+                DateTime deadline = DateTime.UtcNow.AddSeconds(20);
+                while (activeClient != null || probingCredentials)
+                {
+                    TimeSpan remaining = deadline - DateTime.UtcNow;
+                    if (remaining <= TimeSpan.Zero || !Monitor.Wait(gate, remaining))
+                    {
+                        ResumeAfterSwitch();
+                        throw new InvalidOperationException("额度查询进程仍在退出，请稍后重试切换。");
+                    }
+                }
+                if (disposed) throw new ObjectDisposedException(GetType().FullName);
+                return new SwitchPause(this);
+            }
+        }
+
+        private void ResumeAfterSwitch()
+        {
+            lock (gate)
+            {
+                paused = false;
+                if (disposed) return;
+                credentialRevision = null;
+                InvalidateLocked("正在读取当前账号额度…");
+            }
+        }
+
+        private string CheckCredentials(bool verifyIdentity = false, bool skipBusy = false)
+        {
+            long authWrite;
+            long configWrite;
+            int readGeneration;
+            lock (gate)
+            {
+                while (probingCredentials && !paused && !disposed)
+                {
+                    if (skipBusy) return null;
+                    Monitor.Wait(gate);
+                }
+                if (disposed || paused) return null;
+                authWrite = LastWriteTime(Path.Combine(codexHome, "auth.json"));
+                configWrite = LastWriteTime(Path.Combine(codexHome, "config.toml"));
+                // Poll only file metadata in the common idle case. Periodically recheck
+                // identity even on filesystems/copy tools that preserve modification times.
+                if (!verifyIdentity && credentialRevision != null && authWrite == authWriteTime &&
+                    configWrite == configWriteTime && DateTime.UtcNow < verifyIdentityBy) return null;
+                probingCredentials = true;
+                readGeneration = generation;
+            }
+            // Resolving a changed config can launch a temporary official app-server.
+            // Do not hold the UI/service gate while waiting for that process.
+            try
+            {
+                string identity;
+                string accountId = null;
                 try
                 {
-                    refreshEvent.Set();
+                    identity = AccountProfileService.GetActiveIdentity(out accountId);
                 }
-                catch (ObjectDisposedException)
+                catch (Exception ex)
                 {
+                    // The official client can still handle logins outside the profile manager's format.
+                    if (!(ex is IOException || ex is UnauthorizedAccessException || ex is System.Security.SecurityException ||
+                          ex is InvalidOperationException || ex is FormatException || ex is ArgumentException ||
+                          ex is TimeoutException || ex is System.ComponentModel.Win32Exception || ex is NotSupportedException)) throw;
+                    identity = "unavailable";
+                }
+                string revision = identity + ":" + authWrite;
+                lock (gate)
+                {
+                    if (readGeneration != generation || paused || disposed) return null;
+                    authWriteTime = authWrite;
+                    configWriteTime = configWrite;
+                    verifyIdentityBy = DateTime.UtcNow.AddSeconds(identity == "unavailable" ? 2 : 15);
+                    bool changed = credentialRevision != null && credentialRevision != revision;
+                    credentialRevision = revision;
+                    if (changed) InvalidateLocked("账号登录已更新，正在读取额度…");
+                    return accountId;
                 }
             }
+            finally
+            {
+                lock (gate)
+                {
+                    probingCredentials = false;
+                    Monitor.PulseAll(gate);
+                }
+            }
+        }
+
+        private static long LastWriteTime(string path)
+        {
+            try { return File.GetLastWriteTimeUtc(path).Ticks; }
+            catch (IOException) { return -1; }
+            catch (UnauthorizedAccessException) { return -1; }
+            catch (System.Security.SecurityException) { return -1; }
+            catch (ArgumentException) { return -1; }
+            catch (NotSupportedException) { return -1; }
+        }
+
+        private void InvalidateLocked(string message)
+        {
+            if (activeClient != null) activeClient.InterruptQueries();
+            refreshEvent.Set();
+            ClearSnapshotLocked(message);
+        }
+
+        private void ClearSnapshotLocked(string message)
+        {
+            generation++;
+            lastSnapshot = null;
+            PublishSnapshot(null, generation);
+            PublishStatus(message, false, false, generation);
         }
 
         private void Run()
         {
             int attempt = 0;
+            WaitHandle[] wake = { stopEvent, refreshEvent };
             while (!stopEvent.WaitOne(0))
             {
+                CheckCredentials();
                 AppServerClient client = null;
+                int current;
+                lock (gate)
+                {
+                    if (disposed) return;
+                    current = generation;
+                    if (!paused && credentialRevision != null)
+                    {
+                        if (credentialRevision.StartsWith("api-", StringComparison.Ordinal))
+                            PublishStatus("API key 没有 ChatGPT 订阅额度", false, false, current);
+                        else
+                        {
+                            activeClient = client = new AppServerClient();
+                            activeClientGeneration = current;
+                        }
+                    }
+                }
+                if (client == null)
+                {
+                    WaitHandle.WaitAny(wake);
+                    continue;
+                }
+
+                int retryDelay = 0;
                 try
                 {
-                    PublishStatus("正在连接 Codex…", false, lastSnapshot != null);
-                    client = new AppServerClient();
-                    activeClient = client;
-                    client.RateLimitsUpdated += HandleRateLimitsUpdated;
-                    client.Start();
-
-                    PublishStatus("实时连接", true, false);
-                    bool keepRunning = true;
-                    while (keepRunning && !stopEvent.WaitOne(0))
+                    lock (gate)
                     {
-                        IDictionary<string, object> response =
-                            client.ReadRateLimits(TimeSpan.FromSeconds(15));
-                        UsageSnapshot snapshot = RateLimitParser.Parse(response);
-                        lastSnapshot = snapshot;
-                        attempt = 0;
-                        PublishSnapshot(snapshot);
-                        PublishStatus("实时连接", true, false);
-
-                        int selected = WaitHandle.WaitAny(
-                            new WaitHandle[]
+                        if (generation != current || disposed) continue;
+                        PublishStatus("正在连接 Codex…", false, lastSnapshot != null, current);
+                    }
+                    client.RateLimitsUpdated += HandleRateLimitsUpdated;
+                    client.Start(codexHome);
+                    WaitHandle[] clientWake = { stopEvent, refreshEvent, client.ClosedWaitHandle };
+                    while (!stopEvent.WaitOne(0) && current == Generation)
+                    {
+                        IDictionary<string, object> response = client.ReadRateLimits(TimeSpan.FromSeconds(15));
+                        // Verify the file after the RPC. The local identity and workspace ID
+                        // must come from the same read in case another client switched accounts.
+                        string expectedAccountId = CheckCredentials(true);
+                        lock (gate)
+                        {
+                            if (current != generation || disposed) break;
+                            object responseAccountId = JsonValue.Get(response, "accountId");
+                            if (expectedAccountId != null && responseAccountId != null &&
+                                !string.Equals(expectedAccountId, responseAccountId as string, StringComparison.Ordinal))
                             {
-                                stopEvent,
-                                refreshEvent,
-                                client.ClosedWaitHandle
-                            },
-                            TimeSpan.FromSeconds(60));
-
-                        if (selected == 0)
-                        {
-                            keepRunning = false;
+                                // Discard refresh notifications from the wrong account; they
+                                // must not wake the retry loop and defeat reconnection backoff.
+                                refreshEvent.Reset();
+                                ClearSnapshotLocked("额度响应属于其他账号，正在重新连接…");
+                                current = generation;
+                                retryDelay = GetRetryDelaySeconds(++attempt);
+                                break;
+                            }
+                            UsageSnapshot snapshot = RateLimitParser.Parse(response);
+                            lastSnapshot = snapshot;
+                            attempt = 0;
+                            PublishSnapshot(snapshot, current);
+                            PublishStatus("实时连接", true, false, current);
                         }
-                        else if (selected == 1)
-                        {
-                            Thread.Sleep(250);
-                        }
-                        else if (selected == 2)
-                        {
-                            throw new InvalidOperationException(
-                                "Codex app-server connection closed.");
-                        }
+                        int reason = WaitHandle.WaitAny(clientWake, TimeSpan.FromMinutes(1));
+                        if (reason == 2)
+                            throw new IOException("Codex app-server connection closed.");
+                        if (reason == 1 && current == Generation) stopEvent.WaitOne(250);
+                        CheckCredentials();
                     }
                 }
                 catch (Exception error)
                 {
-                    if (!stopEvent.WaitOne(0))
+                    CheckCredentials(true);
+                    lock (gate)
                     {
-                        PublishStatus(
-                            BuildFriendlyError(error),
-                            false,
-                            lastSnapshot != null);
-
-                        attempt++;
-                        int delaySeconds = GetRetryDelaySeconds(attempt);
-                        int selected = WaitHandle.WaitAny(
-                            new WaitHandle[] { stopEvent, refreshEvent },
-                            TimeSpan.FromSeconds(delaySeconds));
-                        if (selected == 0)
+                        if (!disposed && current == generation)
                         {
-                            break;
+                            bool loginRequired;
+                            string message = BuildFriendlyError(error, out loginRequired);
+                            if (loginRequired && lastSnapshot != null)
+                            {
+                                ClearSnapshotLocked(message);
+                                current = generation;
+                            }
+                            else PublishStatus(message, false, lastSnapshot != null, current);
+                            retryDelay = GetRetryDelaySeconds(++attempt);
                         }
                     }
                 }
                 finally
                 {
-                    activeClient = null;
-                    if (client != null)
+                    client.RateLimitsUpdated -= HandleRateLimitsUpdated;
+                    client.Dispose();
+                    lock (gate)
                     {
-                        client.RateLimitsUpdated -= HandleRateLimitsUpdated;
-                        client.Dispose();
+                        activeClient = null;
+                        Monitor.PulseAll(gate);
                     }
                 }
+
+                if (current != Generation) attempt = 0;
+                if (retryDelay > 0) WaitHandle.WaitAny(wake, TimeSpan.FromSeconds(retryDelay));
             }
         }
 
         private void HandleRateLimitsUpdated(object sender, EventArgs eventArgs)
         {
-            Refresh();
+            lock (gate)
+            {
+                if (!disposed && sender == activeClient && activeClientGeneration == generation)
+                    refreshEvent.Set();
+            }
         }
 
         private int GetRetryDelaySeconds(int attempt)
@@ -144,8 +302,9 @@ namespace CodexUsageMonitor
             return baseDelay + random.Next(0, Math.Max(1, baseDelay / 4 + 1));
         }
 
-        private static string BuildFriendlyError(Exception error)
+        private static string BuildFriendlyError(Exception error, out bool loginRequired)
         {
+            loginRequired = false;
             string message = error.Message ?? string.Empty;
             string normalized = message.ToLowerInvariant();
 
@@ -160,6 +319,7 @@ namespace CodexUsageMonitor
                 normalized.Contains("sign in") ||
                 normalized.Contains("登录"))
             {
+                loginRequired = true;
                 return "请先登录 Codex Desktop";
             }
 
@@ -178,72 +338,69 @@ namespace CodexUsageMonitor
             return "连接中断，正在重试";
         }
 
-        private void PublishSnapshot(UsageSnapshot snapshot)
+        private void PublishSnapshot(UsageSnapshot snapshot, int current)
         {
             EventHandler<UsageSnapshotEventArgs> handler = SnapshotChanged;
-            if (handler != null)
-            {
-                handler(this, new UsageSnapshotEventArgs(snapshot));
-            }
+            if (handler != null) handler(this, new UsageSnapshotEventArgs(snapshot, current));
         }
 
-        private void PublishStatus(string message, bool connected, bool stale)
+        private void PublishStatus(string message, bool connected, bool stale, int current)
         {
             EventHandler<MonitorStatusEventArgs> handler = StatusChanged;
             if (handler != null)
-            {
-                handler(
-                    this,
-                    new MonitorStatusEventArgs(
-                        new MonitorStatus(message, connected, stale)));
-            }
+                handler(this, new MonitorStatusEventArgs(new MonitorStatus(message, connected, stale), current));
         }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref disposeState, 1) != 0)
+            lock (gate)
             {
-                return;
+                if (disposed) return;
+                disposed = true;
+                if (accountTimer != null) accountTimer.Dispose();
+                stopEvent.Set();
+                if (activeClient != null) activeClient.InterruptQueries();
             }
-
-            stopEvent.Set();
-            refreshEvent.Set();
-
-            AppServerClient client = activeClient;
-            if (client != null)
-            {
-                client.RequestStop();
-            }
-
-            bool workerStopped =
-                worker == null ||
-                worker == Thread.CurrentThread ||
-                worker.Join(6000);
-            if (workerStopped)
+            if (worker == null || (worker != Thread.CurrentThread && worker.Join(6000)))
             {
                 refreshEvent.Close();
                 stopEvent.Close();
+            }
+        }
+
+        private sealed class SwitchPause : IDisposable
+        {
+            private UsageMonitorService owner;
+            public SwitchPause(UsageMonitorService owner) { this.owner = owner; }
+            public void Dispose()
+            {
+                UsageMonitorService service = Interlocked.Exchange(ref owner, null);
+                if (service != null) service.ResumeAfterSwitch();
             }
         }
     }
 
     internal sealed class UsageSnapshotEventArgs : EventArgs
     {
-        public UsageSnapshotEventArgs(UsageSnapshot snapshot)
+        public UsageSnapshotEventArgs(UsageSnapshot snapshot, int generation)
         {
             Snapshot = snapshot;
+            Generation = generation;
         }
 
         public UsageSnapshot Snapshot { get; private set; }
+        public int Generation { get; private set; }
     }
 
     internal sealed class MonitorStatusEventArgs : EventArgs
     {
-        public MonitorStatusEventArgs(MonitorStatus status)
+        public MonitorStatusEventArgs(MonitorStatus status, int generation)
         {
             Status = status;
+            Generation = generation;
         }
 
         public MonitorStatus Status { get; private set; }
+        public int Generation { get; private set; }
     }
 }

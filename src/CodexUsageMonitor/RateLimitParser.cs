@@ -42,15 +42,6 @@ namespace CodexUsageMonitor
                     JsonValue.AsObject(JsonValue.Get(response, "rateLimits")));
             }
 
-            if (snapshot.MostConstrainedWindow == null &&
-                snapshot.UnlimitedCredits != true &&
-                snapshot.HasCredits != true &&
-                string.IsNullOrWhiteSpace(snapshot.CreditsBalance))
-            {
-                throw new InvalidOperationException(
-                    "Codex did not return a usable rate-limit window. Sign in and try again.");
-            }
-
             snapshot.Windows.Sort(delegate(RateWindow left, RateWindow right)
             {
                 int bucketOrder = string.Compare(
@@ -77,7 +68,7 @@ namespace CodexUsageMonitor
         {
             if (bucket == null)
             {
-                return;
+                throw new InvalidOperationException("Codex returned an invalid rate-limit snapshot.");
             }
 
             bucketId = NormalizeDisplayText(bucketId, MaxBucketIdLength);
@@ -112,8 +103,7 @@ namespace CodexUsageMonitor
                         MaxRateLimitReachedTypeLength);
             }
 
-            IDictionary<string, object> credits =
-                JsonValue.AsObject(JsonValue.Get(bucket, "credits"));
+            IDictionary<string, object> credits = OptionalObject(bucket, "credits");
             if (credits != null)
             {
                 if (string.IsNullOrWhiteSpace(snapshot.CreditsBalance))
@@ -133,28 +123,33 @@ namespace CodexUsageMonitor
             AddWindow(snapshot, bucketId, bucketName, "primary", bucket);
             AddWindow(snapshot, bucketId, bucketName, "secondary", bucket);
 
-            IDictionary<string, object> individualLimit =
-                JsonValue.AsObject(JsonValue.Get(bucket, "individualLimit"));
+            IDictionary<string, object> individualLimit = OptionalObject(bucket, "individualLimit");
             if (individualLimit != null)
             {
                 int? remaining = JsonValue.GetInt32(individualLimit, "remainingPercent");
-                if (remaining.HasValue)
+                if (!remaining.HasValue) throw new InvalidOperationException("Codex returned an invalid personal limit.");
+                int clampedRemaining = ClampPercent(remaining.Value);
+                snapshot.Windows.Add(new RateWindow
                 {
-                    int clampedRemaining = ClampPercent(remaining.Value);
-                    snapshot.Windows.Add(new RateWindow
-                    {
-                        BucketId = bucketId,
-                        BucketName = bucketName,
-                        WindowName = "个人额度",
-                        UsedPercent = 100 - clampedRemaining,
-                        RemainingPercent = clampedRemaining,
-                        WindowDurationMinutes = null,
-                        Kind = RateWindowKind.SpendingLimit,
-                        ResetsAt = JsonValue.FromUnixSeconds(
-                            JsonValue.GetInt64(individualLimit, "resetsAt"))
-                    });
-                }
+                    BucketId = bucketId,
+                    BucketName = bucketName,
+                    WindowName = "个人额度",
+                    UsedPercent = 100 - clampedRemaining,
+                    RemainingPercent = clampedRemaining,
+                    WindowDurationMinutes = null,
+                    Kind = RateWindowKind.SpendingLimit,
+                    ResetsAt = JsonValue.FromUnixSeconds(JsonValue.GetInt64(individualLimit, "resetsAt"))
+                });
             }
+        }
+
+        private static IDictionary<string, object> OptionalObject(IDictionary<string, object> source, string key)
+        {
+            object raw = JsonValue.Get(source, key);
+            IDictionary<string, object> value = JsonValue.AsObject(raw);
+            if (raw != null && value == null)
+                throw new InvalidOperationException("Codex returned an invalid " + key + " field.");
+            return value;
         }
 
         private static void AddWindow(
@@ -164,8 +159,7 @@ namespace CodexUsageMonitor
             string key,
             IDictionary<string, object> bucket)
         {
-            IDictionary<string, object> window =
-                JsonValue.AsObject(JsonValue.Get(bucket, key));
+            IDictionary<string, object> window = OptionalObject(bucket, key);
             if (window == null)
             {
                 return;
@@ -174,7 +168,7 @@ namespace CodexUsageMonitor
             int? used = JsonValue.GetInt32(window, "usedPercent");
             if (!used.HasValue)
             {
-                return;
+                throw new InvalidOperationException("Codex returned a rate-limit window without a valid percentage.");
             }
 
             int clampedUsed = ClampPercent(used.Value);

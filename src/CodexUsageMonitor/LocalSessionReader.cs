@@ -36,19 +36,23 @@ namespace CodexUsageMonitor
                 initialized = false;
                 reset();
             }
-            if (!initialized)
-            {
-                offset = tailOnly ? Math.Max(0, file.Length - 1024 * 1024) : 0;
-                skipLine = offset > 0;
-                initialized = true;
-            }
             created = file.CreationTimeUtc;
             written = file.LastWriteTimeUtc;
-            long limit = Math.Min(file.Length, offset + 8 * 1024 * 1024);
             using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete))
             {
+                if (!initialized)
+                {
+                    offset = tailOnly ? Math.Max(0, file.Length - 1024 * 1024) : 0;
+                    if (offset > 0)
+                    {
+                        stream.Seek(offset - 1, SeekOrigin.Begin);
+                        skipLine = stream.ReadByte() != '\n';
+                    }
+                    initialized = true;
+                }
                 stream.Seek(offset, SeekOrigin.Begin);
+                long limit = Math.Min(file.Length, offset + 8 * 1024 * 1024);
                 int count;
                 while (offset < limit && (count = stream.Read(buffer, 0, (int)Math.Min(buffer.Length, limit - offset))) > 0)
                 {

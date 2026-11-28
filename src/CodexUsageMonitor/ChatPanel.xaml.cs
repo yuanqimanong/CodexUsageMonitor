@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
@@ -86,20 +87,28 @@ namespace CodexUsageMonitor
             if (request.Generation != generation) { RefreshCatalog(); return; }
             if (request.Result.Error != null) { ShowError(request.Result.Error); return; }
 
-            var running = request.Result.Sessions;
-            foreach (SessionCard card in cards.Where(card => !running.Any(item => item.Session.Id == card.Id)).ToList())
-                cards.Remove(card);
-            foreach (RunningSession item in running)
-            {
-                SessionCard card = cards.FirstOrDefault(existing => existing.Id == item.Session.Id);
-                if (card == null) { card = new SessionCard { Id = item.Session.Id }; cards.Add(card); }
-                card.Update(item);
-            }
+            UpdateCards(request.Result.Sessions);
             SessionCount.Text = "正在运行 · " + cards.Count;
             EmptyState.Visibility = cards.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             EmptyTitle.Text = "还没有正在运行的会话";
             EmptyHint.Text = "在 Codex 中发送一条消息，卡片会自动出现在这里。";
             UpdateContentHeight();
+        }
+
+        private void UpdateCards(IList<RunningSession> running)
+        {
+            for (int index = 0; index < running.Count; index++)
+            {
+                RunningSession item = running[index];
+                int current = index;
+                while (current < cards.Count && cards[current].Id != item.Session.Id) current++;
+                if (current == cards.Count)
+                    cards.Insert(index, new SessionCard { Id = item.Session.Id });
+                else if (current != index)
+                    cards.Move(current, index);
+                cards[index].Update(item);
+            }
+            while (cards.Count > running.Count) cards.RemoveAt(cards.Count - 1);
         }
 
         private void ShowError(string message)

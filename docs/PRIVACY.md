@@ -2,9 +2,9 @@
 
 ## 结论
 
-Codex Usage Monitor 不需要用户填写账号、密码或 API key。它复用当前 Windows 用户已
-登录的 Codex Desktop，通过本地 `codex app-server` 获取界面需要的 rate-limit
-window。聊天页以只读方式读取当前用户选择的 Codex 数据目录，在本机统计速度和 Token 用量。
+Codex Usage Monitor 通过本地 `codex app-server` 查询当前账号的额度。使用账号页时，
+浏览器登录由官方 `codex login` 完成，监视器负责保存和切换本机文件凭据。
+会话页以只读方式读取所选 Codex 数据目录，在本机统计速度和 Token 用量。
 
 ## 处理的数据
 
@@ -12,6 +12,8 @@ window。聊天页以只读方式读取当前用户选择的 Codex 数据目录�
 | --- | --- | --- |
 | rate-limit 已用比例 | 绘制百分比和图标 | 否，仅内存 |
 | rate-limit 重置时间 | 显示倒计时/重置时间 | 否，仅内存 |
+| Codex 文件登录凭据、身份标识 | 识别当前账号、保存及切换账号 | 存档使用当前 Windows 用户的 DPAPI 加密。切换时先存档原账号 |
+| 当前 ChatGPT 账号的完整邮箱、其他账号的脱敏邮箱、套餐、身份摘要 | 在账号页区分账号与工作区 | 从本机凭据读取，仅在界面显示 |
 | 现存会话名称、日志路径、模型、事件时间、Token 数字 | 运行状态、速度和用量统计 | 否，仅内存 |
 | 窗口位置、主题、置顶、吸附开关、沿边位置、页面、数据目录 | 恢复 UI | 是，`settings.json` |
 | 未处理异常文本 | 本地排障 | 仅异常时写入 `last-error.txt` |
@@ -21,9 +23,9 @@ window。聊天页以只读方式读取当前用户选择的 Codex 数据目录�
 
 ## 不应收集的数据
 
-- OpenAI/Codex 密码、cookie、OAuth token、API key
-- Authorization header 或浏览器存储
-- 邮箱、账号 ID、付款信息或账单内容
+- 浏览器密码、cookie 或浏览器存储
+- Authorization header
+- 付款信息或账单内容
 - 聊天正文、提示词、工具参数和结果的持久副本
 - 另一个 Windows 用户的资料
 - 原始 app-server 响应日志
@@ -43,7 +45,14 @@ window。聊天页以只读方式读取当前用户选择的 Codex 数据目录�
 %LOCALAPPDATA%\CodexUsageMonitor\settings.json
 %LOCALAPPDATA%\CodexUsageMonitor\last-error.txt
 %LOCALAPPDATA%\CodexUsageMonitor\rollback\
+%LOCALAPPDATA%\CodexUsageMonitor\Accounts\
 ```
+
+每个 Codex 主目录对应独立的账号存档子目录。存档使用 Windows DPAPI，只有同一 Windows 用户才能解密。
+宠物选择另存在同一私有目录下的 `.pet.json` 中，只记录样式标识。切换中断时会暂存恢复所需的目标账号指纹与样式标识，完成后清理。桌面宠物历史从本机 Codex 数据库只读获取。
+更新凭据时，每个账号最多保留一份同样加密的上一版（`.previous`）。如果主存档损坏，监视器会核对备份的账号身份，核对成功后可用它切换。重新登录也能修复该账号的存档。
+官方 CLI 在登录期间将文件凭据写到私有临时目录，操作完成后监视器清理该目录。若程序异常退出，下一次打开账号页或添加账号时会清理中断的登录目录。
+切换时将目标凭据写入原 `CODEX_HOME\auth.json`；凭据不会写入 `settings.json`。
 
 当前用户注册表：
 
@@ -86,4 +95,5 @@ OpenAI 通信。用户仍受其 Codex 产品条款和隐私政策约束。
 .\scripts\Uninstall-CodexUsageMonitor.ps1 -RemoveSettings
 ```
 
-`-RemoveSettings` 不会删除 Codex Desktop 的登录状态、配置或聊天数据。
+卸载及 `-RemoveSettings` 都会保留账号存档。若要清除本工具保存的所有账号，先退出监视器，
+再删除 `%LOCALAPPDATA%\CodexUsageMonitor\Accounts`。Codex 自己的当前登录由官方客户端管理。

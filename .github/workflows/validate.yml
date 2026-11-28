@@ -1,0 +1,26 @@
+name: Windows regression tests
+
+on:
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build the x64 desktop application
+        run: .\src\CodexUsageMonitor\build.ps1
+      - name: Account switching and pet recovery
+        run: .\scripts\Test-AccountProfiles.ps1
+      - name: Account quota and app-server replies
+        run: .\scripts\Test-QuotaAccounts.ps1
+      - name: Session metrics
+        run: .\scripts\Test-SessionMetrics.ps1
