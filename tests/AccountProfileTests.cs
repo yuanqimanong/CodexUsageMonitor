@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 
@@ -63,6 +64,7 @@ namespace CodexUsageMonitor
             try
             {
                 Test(root);
+                TestFileSecurity(root);
                 TestRotationAndRecovery(root);
                 TestReplaceContention(root);
                 DesktopPetHistoryTests.Run(root);
@@ -85,7 +87,12 @@ namespace CodexUsageMonitor
         {
             string home = Path.Combine(root, "shared");
             string vault = Path.Combine(root, "accounts");
-            Directory.CreateDirectory(home);
+            // On NTFS this parent can yield D:(...ID...) on creation and D:AI(...ID...)
+            // after ReplaceFile. Both operations must keep the same inherited permissions.
+            var parentAcl = new DirectorySecurity();
+            using (var identity = WindowsIdentity.GetCurrent())
+                parentAcl.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;" + identity.User.Value + ")");
+            Directory.CreateDirectory(home, parentAcl);
             string auth = Path.Combine(home, "auth.json");
             string config = Path.Combine(home, "config.toml");
             string sandbox = Path.Combine(home, ".sandbox");
@@ -111,7 +118,7 @@ namespace CodexUsageMonitor
             string a = OAuth("person", "workspace-a", "fake-refresh-a", "2026-01-01T00:00:00Z");
             string b = OAuth("person", "workspace-b", "fake-refresh-b", "2026-02-01T00:00:00Z", "canal+work@example.test");
             File.WriteAllText(auth, a, Utf8);
-            string originalAcl = File.GetAccessControl(auth).GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+            FileSecurity originalAcl = File.GetAccessControl(auth);
             string aId = AccountProfileService.GetActiveIdentity();
             AccountProfileInfo current = service.ListAccounts().Single();
             Check(current.IsActive && !current.IsSaved && current.ActiveEmail == "canal@example.test" &&
@@ -127,8 +134,7 @@ namespace CodexUsageMonitor
             Check(!ciphertext.Contains("fake-refresh-b") && !ciphertext.Contains("access_token"), "stored plaintext");
             service.Switch(bAccount.Id);
             Check(File.ReadAllText(auth) == b && service.ListAccounts().Count == 2, "A not backed up before switch");
-            Check(File.GetAccessControl(auth).GetSecurityDescriptorSddlForm(AccessControlSections.Access) == originalAcl,
-                "live auth ACL changed after replacement");
+            CheckFileSecurity(originalAcl, File.GetAccessControl(auth));
             var switched = service.ListAccounts();
             Check(switched.Single(x => x.IsActive).Id == bAccount.Id &&
                 switched.Single(x => x.IsActive).ActiveEmail == "canal+work@example.test" &&
@@ -236,6 +242,60 @@ namespace CodexUsageMonitor
             File.WriteAllBytes(archivedApi, new byte[] { 1, 2, 3 });
             Reject(delegate { service.Switch(apiId); });
             Check(File.ReadAllText(auth) == api, "corrupt archive replaced live auth");
+        }
+
+        private static void TestFileSecurity(string root)
+        {
+            string sid;
+            using (var identity = WindowsIdentity.GetCurrent()) sid = identity.User.Value;
+            var parent = new DirectorySecurity();
+            parent.SetSecurityDescriptorSddlForm("D:P(A;;FA;;;" + sid + ")");
+            string home = Directory.CreateDirectory(Path.Combine(root, "custom-acl"), parent).FullName;
+            string vault = Path.Combine(root, "acl-vault");
+            string auth = Path.Combine(home, "auth.json");
+            string a = OAuth("acl-a", "workspace", "fixture-a", null);
+            string b = OAuth("acl-b", "workspace", "fixture-b", null);
+            var protectedAcl = new FileSecurity();
+            protectedAcl.SetSecurityDescriptorSddlForm("D:P(D;;GW;;;BG)(A;;FA;;;" + sid + ")(A;;FR;;;SY)");
+            using (var stream = new FileStream(auth, FileMode.CreateNew, FileSystemRights.Write, FileShare.None,
+                4096, FileOptions.None, protectedAcl))
+            using (var writer = new StreamWriter(stream, Utf8)) writer.Write(a);
+            var service = new AccountProfileService(home, vault, delegate { },
+                (isolated, token) => File.WriteAllText(Path.Combine(isolated, "auth.json"), b, Utf8));
+            var original = File.GetAccessControl(auth);
+            service.Login(CancellationToken.None);
+            string bId = service.ListAccounts().Single(x => !x.IsActive).Id;
+            service.Switch(bId);
+            Check(File.ReadAllText(auth) == b, "protected ACL blocked a lossless replacement");
+            CheckFileSecurity(original, File.GetAccessControl(auth));
+
+            // Reproduce a file whose recorded inherited ACE does not exist in its current parent.
+            File.Delete(auth);
+            var stale = new FileSecurity();
+            stale.SetSecurityDescriptorSddlForm("D:(A;;FA;;;" + sid + ")(A;ID;FR;;;SY)");
+            using (var stream = new FileStream(auth, FileMode.CreateNew, FileSystemRights.Write, FileShare.None,
+                4096, FileOptions.None, stale))
+            using (var writer = new StreamWriter(stream, Utf8)) writer.Write(a);
+            original = File.GetAccessControl(auth);
+            Check(original.GetAccessRules(false, true, typeof(SecurityIdentifier)).Count == 1,
+                "fixture did not retain its historical inherited ACE");
+            Reject(delegate { service.Switch(bId); });
+            Check(File.ReadAllText(auth) == a && service.ListAccounts().Count(x => x.IsSaved) == 2 &&
+                !Directory.EnumerateFiles(home, ".cum-*").Any(), "unsafe ACL replacement changed credentials or left a staged file");
+            CheckFileSecurity(original, File.GetAccessControl(auth));
+            Console.WriteLine("PASS protected owner, group and ordered allow/deny rules; historical inheritance refused before replacement");
+        }
+
+        private static void CheckFileSecurity(FileSecurity original, FileSecurity current)
+        {
+            var before = new RawSecurityDescriptor(original.GetSecurityDescriptorBinaryForm(), 0);
+            var after = new RawSecurityDescriptor(current.GetSecurityDescriptorBinaryForm(), 0);
+            bool owners = before.Owner.Equals(after.Owner) && before.Group.Equals(after.Group);
+            bool flags = ((before.ControlFlags ^ after.ControlFlags) & ~ControlFlags.DiscretionaryAclAutoInherited) == 0;
+            bool rules = before.DiscretionaryAcl.Cast<GenericAce>().SequenceEqual(after.DiscretionaryAcl.Cast<GenericAce>());
+            Check(owners && flags && rules, "live auth ACL changed: owner/group equal=" + owners +
+                ", control flags=" + before.ControlFlags + " -> " + after.ControlFlags +
+                ", ordered ACEs equal=" + rules + ", ACE counts=" + before.DiscretionaryAcl.Count + " -> " + after.DiscretionaryAcl.Count);
         }
 
         private static void TestRotationAndRecovery(string root)

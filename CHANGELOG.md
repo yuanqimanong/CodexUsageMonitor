@@ -6,6 +6,7 @@
 - Switching accounts immediately clears the old quota. An expired login also clears it. Temporary network failures keep the last reading for the current account.
 - Recover from damaged pet preferences using the account's native history. Recheck the effective credential store before saving or switching.
 - Send the first app-server request as UTF-8 without a byte order mark, including when Windows uses code page 65001.
+- Check NTFS permissions before replacing credentials. Stop the switch if Windows would drop a historical inherited access rule.
 - Restore edge snapping on startup, reorder session cards as activity changes, and retain complete records at the log reader's size boundary.
 
 ## 1.3.3

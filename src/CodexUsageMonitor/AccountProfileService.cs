@@ -638,9 +638,11 @@ namespace CodexUsageMonitor
             try
             {
                 FileSecurity acl;
+                string expectedAccess = null;
                 if (replace)
                 {
-                    acl = File.GetAccessControl(path, AccessControlSections.Access);
+                    acl = File.GetAccessControl(path);
+                    expectedAccess = AccessIdentity(acl);
                 }
                 else
                 {
@@ -649,9 +651,11 @@ namespace CodexUsageMonitor
                     using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
                         acl.AddAccessRule(new FileSystemAccessRule(identity.User, FileSystemRights.FullControl, AccessControlType.Allow));
                 }
-                using (var stream = new FileStream(temp, FileMode.CreateNew, FileSystemRights.Write, FileShare.None,
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileSystemRights.Write | FileSystemRights.ReadPermissions, FileShare.None,
                     4096, FileOptions.None, acl))
                 {
+                    if (replace && AccessIdentity(stream.GetAccessControl()) != expectedAccess)
+                        throw new InvalidOperationException("无法保留原文件的所有者或访问权限，已取消替换。");
                     stream.Write(bytes, 0, bytes.Length);
                     stream.Flush(true);
                 }
@@ -663,7 +667,21 @@ namespace CodexUsageMonitor
                     try
                     {
                         if (beforeCommit != null) beforeCommit();
-                        if (replace) File.Replace(temp, path, null);
+                        if (replace)
+                        {
+                            if (AccessIdentity(File.GetAccessControl(path)) != expectedAccess)
+                                throw new InvalidOperationException("原文件的访问权限已在外部更新，已取消替换。");
+                            if (!acl.AreAccessRulesProtected)
+                            {
+                                // ReplaceFile reapplies parent inheritance. A copied DACL can look
+                                // identical on the staged file yet lose stale inherited ACEs at commit.
+                                using (var sample = new FileStream(temp + ".acl", FileMode.CreateNew, FileAccess.ReadWrite,
+                                    FileShare.None, 4096, FileOptions.DeleteOnClose))
+                                    if (!InheritedRules(acl).SequenceEqual(InheritedRules(sample.GetAccessControl())))
+                                        throw new InvalidOperationException("原文件的继承权限与当前目录不一致，已取消替换。");
+                            }
+                            File.Replace(temp, path, null);
+                        }
                         else File.Move(temp, path);
                         break;
                     }
@@ -675,6 +693,21 @@ namespace CodexUsageMonitor
                 }
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+
+        private static string AccessIdentity(FileSecurity acl)
+        {
+            var descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
+            // NTFS may toggle this bookkeeping bit even when all ACEs and protection
+            // flags remain identical. Keep every ACE, its order, the owner and group.
+            descriptor.SetFlags(descriptor.ControlFlags & ~ControlFlags.DiscretionaryAclAutoInherited);
+            return descriptor.GetSddlForm(AccessControlSections.Owner | AccessControlSections.Group | AccessControlSections.Access);
+        }
+
+        private static IEnumerable<GenericAce> InheritedRules(FileSecurity acl)
+        {
+            var dacl = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0).DiscretionaryAcl;
+            return dacl == null ? Enumerable.Empty<GenericAce>() : dacl.Cast<GenericAce>().Where(ace => ace.IsInherited);
         }
 
         private static bool IsRetryableReplaceError(IOException error)
