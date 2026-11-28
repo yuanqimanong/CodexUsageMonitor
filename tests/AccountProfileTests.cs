@@ -99,7 +99,15 @@ namespace CodexUsageMonitor
             Environment.SetEnvironmentVariable("OPENAI_API_KEY", "synthetic-inherited-key");
             Environment.SetEnvironmentVariable("ACCOUNT_TEST_ROOT", root);
             var service = new AccountProfileService(home, vault, delegate { }, AccountProfileService.RunLogin);
-            Check(service.ListAccounts().Count == 0 && !Directory.Exists(vault), "listing without credentials wrote files");
+            Encoding originalEncoding = Console.InputEncoding;
+            try
+            {
+                Console.InputEncoding = new UTF8Encoding(true);
+                Check(service.ListAccounts().Count == 0 && !Directory.Exists(vault), "listing without credentials wrote files");
+                Check(Console.InputEncoding.GetPreamble().SequenceEqual(Encoding.UTF8.GetPreamble()),
+                    "starting the app-server changed the caller's console encoding");
+            }
+            finally { Console.InputEncoding = originalEncoding; }
             string a = OAuth("person", "workspace-a", "fake-refresh-a", "2026-01-01T00:00:00Z");
             string b = OAuth("person", "workspace-b", "fake-refresh-b", "2026-02-01T00:00:00Z", "canal+work@example.test");
             File.WriteAllText(auth, a, Utf8);

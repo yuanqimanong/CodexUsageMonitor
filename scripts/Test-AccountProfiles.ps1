@@ -23,7 +23,7 @@ $sources = @(
     'tests\DesktopPetHistoryTests.cs'
     'src\CodexUsageMonitor\SessionMetrics.cs'
 ) | ForEach-Object { Join-Path $repository $_ }
-& $compiler /nologo /codepage:65001 /target:exe /r:System.Security.dll /r:System.Web.Extensions.dll /out:$executable $sources
+& $compiler /nologo /codepage:65001 /debug:pdbonly /target:exe /r:System.Security.dll /r:System.Web.Extensions.dll /out:$executable $sources
 if ($LASTEXITCODE -ne 0) { throw 'Account profile checks did not compile.' }
 & $executable
 if ($LASTEXITCODE -ne 0) { throw 'Account profile checks failed.' }

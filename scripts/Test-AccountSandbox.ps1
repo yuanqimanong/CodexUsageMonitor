@@ -30,7 +30,16 @@ function Read-OfficialSandboxConfig {
     foreach ($key in @('OPENAI_API_KEY', 'CODEX_ACCESS_TOKEN', 'CODEX_API_KEY')) {
         $start.EnvironmentVariables.Remove($key)
     }
-    $child = [Diagnostics.Process]::Start($start)
+    # Windows PowerShell 5.1 creates the redirected writer during Start, before the
+    # first JSON request. Match the CLI's UTF-8 protocol even on a UTF-8 console.
+    $inputEncoding = [Console]::InputEncoding
+    $hasUtf8Preamble = $inputEncoding.CodePage -eq 65001 -and $inputEncoding.GetPreamble().Length -gt 0
+    try {
+        if ($hasUtf8Preamble) { [Console]::InputEncoding = New-Object Text.UTF8Encoding($false) }
+        $child = [Diagnostics.Process]::Start($start)
+    } finally {
+        if ($hasUtf8Preamble) { [Console]::InputEncoding = $inputEncoding }
+    }
     try {
         $null = $child.StandardError.ReadToEndAsync()
         $child.StandardInput.WriteLine('{"id":1,"method":"initialize","params":{"clientInfo":{"name":"sandbox-config-test","version":"1"}}}')

@@ -228,6 +228,10 @@ namespace CodexUsageMonitor
         // Model a real long-lived server that binds its identity when launched.
         private static int FakeServer()
         {
+            // JSONL on the app-server pipes is UTF-8, independent of the console code page.
+            var utf8 = new UTF8Encoding(false, true);
+            Console.SetIn(new StreamReader(Console.OpenStandardInput(), utf8, false));
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
             string home = Environment.GetEnvironmentVariable("CODEX_HOME");
             if (Environment.GetEnvironmentVariable("CODEX_ACCESS_TOKEN") != null ||
                 !string.Equals(Directory.GetCurrentDirectory(), home, StringComparison.OrdinalIgnoreCase)) return 2;

@@ -5,6 +5,7 @@
 - The Accounts tab saves and switches local Codex logins. It preserves renewed credentials and restores each account's desktop pet. The active account shows its full email address.
 - Switching accounts immediately clears the old quota. An expired login also clears it. Temporary network failures keep the last reading for the current account.
 - Recover from damaged pet preferences using the account's native history. Recheck the effective credential store before saving or switching.
+- Send the first app-server request as UTF-8 without a byte order mark, including when Windows uses code page 65001.
 - Restore edge snapping on startup, reorder session cards as activity changes, and retain complete records at the log reader's size boundary.
 
 ## 1.3.3

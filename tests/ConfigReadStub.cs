@@ -58,11 +58,16 @@ internal static class ConfigReadStub
         if (!string.Equals(home, Environment.CurrentDirectory, StringComparison.OrdinalIgnoreCase) ||
             Environment.GetEnvironmentVariable("OPENAI_API_KEY") != null)
             return 2;
+        // Model the CLI's UTF-8 JSONL protocol independently of the Windows console code page.
+        var utf8 = new UTF8Encoding(false, true);
+        Console.SetIn(new StreamReader(Console.OpenStandardInput(), utf8, false));
+        Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
         string config = Path.Combine(home, "config.toml");
         var json = new JavaScriptSerializer();
         string line;
         while ((line = Console.ReadLine()) != null)
         {
+            if (line.Length != 0 && line[0] == '\uFEFF') return 3;
             var request = json.Deserialize<Dictionary<string, object>>(line);
             object id;
             if (!request.TryGetValue("id", out id)) continue;

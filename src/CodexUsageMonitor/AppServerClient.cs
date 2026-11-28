@@ -26,6 +26,7 @@ namespace CodexUsageMonitor
     {
         private const int MaximumMessageLength = 4 * 1024 * 1024;
         private const int ErrorDrainBufferLength = 4096;
+        private static readonly object processStartGate = new object();
         private readonly object writeGate = new object();
         private readonly object pendingGate = new object();
         private readonly Dictionary<long, PendingRequest> pending =
@@ -115,7 +116,7 @@ namespace CodexUsageMonitor
 
             try
             {
-                if (!process.Start())
+                if (!StartWithBomFreeInput(process))
                 {
                     throw new InvalidOperationException("Codex app-server did not start.");
                 }
@@ -174,6 +175,20 @@ namespace CodexUsageMonitor
             {
                 DisposeProcess();
                 throw;
+            }
+        }
+
+        // .NET Framework flushes Console.InputEncoding's preamble into the redirected
+        // stdin pipe inside Process.Start, before our own UTF-8 writer can take over.
+        private static bool StartWithBomFreeInput(Process child)
+        {
+            lock (processStartGate)
+            {
+                Encoding original = Console.InputEncoding;
+                if (original.GetPreamble().Length == 0) return child.Start();
+                Console.InputEncoding = new UTF8Encoding(false);
+                try { return child.Start(); }
+                finally { Console.InputEncoding = original; }
             }
         }
 
