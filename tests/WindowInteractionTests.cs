@@ -248,6 +248,7 @@ internal static class WindowInteractionTests
             info.GetProperty("MaskedEmail").SetValue(account, "s***@example.test", null);
             if (i == 0) info.GetProperty("ActiveEmail").SetValue(account, "sam@example.test", null);
             info.GetProperty("Kind").SetValue(account, "ChatGPT", null);
+            if (i == 1) info.GetProperty("Label").SetValue(account, "Work", null);
             info.GetProperty("Plan").SetValue(account, "plus", null);
             info.GetProperty("IsActive").SetValue(account, i == 0, null);
             info.GetProperty("IsSaved").SetValue(account, i != 11, null);
@@ -272,6 +273,16 @@ internal static class WindowInteractionTests
             Require(action.IsEnabled == (i == 9) && Equals(action.Content, i == 9 ? "使用备份" : "需登录"),
                 "Damaged row action=" + action.Content + ", enabled=" + action.IsEnabled + ", index=" + i);
         }
+
+        object item = list.Items[0];
+        Require(((string)item.GetType().GetProperty("Name").GetValue(item, null)).Contains("Work"), "Inactive label shown");
+        RaiseClick((Button)panel.FindName("LabelButton"));
+        Require(((Border)panel.FindName("Editor")).Visibility == Visibility.Visible &&
+            ((Button)panel.FindName("RemoveButton")).Visibility == Visibility.Collapsed,
+            "The active label editor cannot delete a live account");
+        panel.GetType().GetMethod("Dismiss_Click", PrivateInstance).Invoke(panel, new object[] { null, null });
+        Require(((Button)panel.FindName("QuotaButton")).IsEnabled && !panel.IsInteracting, "Quota lookup available after editing");
+        Pass("account label editor, active removal guard and quota action");
 
         // Drive a real row button with a synthetic switch delegate. No active credential file is changed.
         Action<string> previous = panel.SwitchAccount;

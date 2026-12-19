@@ -22,6 +22,7 @@ namespace CodexUsageMonitor
         public string Id { get; internal set; }
         public string ShortId { get; internal set; }
         public string DisplayName { get; internal set; }
+        public string Label { get; internal set; }
         public string MaskedEmail { get; internal set; }
         public string ActiveEmail { get; internal set; }
         public string Plan { get; internal set; }
@@ -102,6 +103,7 @@ namespace CodexUsageMonitor
                 if (result.TryGetValue(current.Info.Id, out archived))
                 {
                     current.Info.IsSaved = archived.IsSaved;
+                    current.Info.Label = archived.Label;
                     current.Info.ProfileUnavailable = archived.ProfileUnavailable;
                 }
                 current.Info.IsActive = true;
@@ -558,6 +560,7 @@ namespace CodexUsageMonitor
                 Kind = id.StartsWith("api-", StringComparison.Ordinal) ? "API key" : "ChatGPT"
             } : credential.Info;
             info.ProfileUnavailable = damaged;
+            info.Label = ReadLabel(id);
             info.IsSaved = credential != null;
             return info;
         }

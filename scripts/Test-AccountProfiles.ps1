@@ -13,6 +13,7 @@ $sources = @(
     'src\CodexUsageMonitor\AppServerClient.cs'
     'src\CodexUsageMonitor\BuildInfo.cs'
     'src\CodexUsageMonitor\AccountProfileService.cs'
+    'src\CodexUsageMonitor\AccountProfileService.Management.cs'
     'src\CodexUsageMonitor\AccountProfileService.Pets.cs'
     'src\CodexUsageMonitor\CodexLocator.cs'
     'src\CodexUsageMonitor\JsonValue.cs'

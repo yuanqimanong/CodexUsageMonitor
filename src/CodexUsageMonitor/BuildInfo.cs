@@ -5,14 +5,14 @@ using System.Reflection;
 [assembly: AssemblyCompany("Codex Usage Monitor contributors")]
 [assembly: AssemblyProduct("Codex Usage Monitor")]
 [assembly: AssemblyCopyright("Copyright © 2026")]
-[assembly: AssemblyVersion("2.0.1.0")]
-[assembly: AssemblyFileVersion("2.0.1.0")]
+[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyFileVersion("2.1.0.0")]
 
 namespace CodexUsageMonitor
 {
     internal static class BuildInfo
     {
-        public const string Version = "2.0.1";
+        public const string Version = "2.1.0";
 
         public static string ProductName
         {

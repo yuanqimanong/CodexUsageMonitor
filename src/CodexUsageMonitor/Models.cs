@@ -43,6 +43,7 @@ namespace CodexUsageMonitor
             Windows = new List<RateWindow>();
         }
 
+        public string ProfileId { get; set; }
         public string PlanType { get; set; }
         public string CreditsBalance { get; set; }
         public bool? HasCredits { get; set; }

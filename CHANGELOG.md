@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0
+
+- Compare live quota with on-demand readings from saved ChatGPT accounts. Isolate each lookup and preserve rotated credentials.
+- Add encrypted local account labels and confirmed removal of inactive profiles.
+- Notify at 20%, 10% and 5% remaining, with a tray switch and per-account reset tracking.
+
 ## 2.0.1
 
 - Clear stale quota when the CLI requests authentication. Retain readings during temporary network failures.

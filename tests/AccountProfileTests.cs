@@ -67,6 +67,7 @@ namespace CodexUsageMonitor
                 TestFileSecurity(root);
                 TestRotationAndRecovery(root);
                 TestDamagedLiveFile(root);
+                TestLabelsAndRemoval(root);
                 TestReplaceContention(root);
                 DesktopPetHistoryTests.Run(root);
                 TestPetSelection(root);
@@ -429,6 +430,37 @@ namespace CodexUsageMonitor
                 catch (IOException) { }
             }
             Console.WriteLine("PASS damaged live login, independent login, encrypted recovery and concurrent replacement");
+        }
+
+        private static void TestLabelsAndRemoval(string root)
+        {
+            string home = Directory.CreateDirectory(Path.Combine(root, "labels")).FullName;
+            string auth = Path.Combine(home, "auth.json");
+            string vault = Path.Combine(root, "labels-vault");
+            string a = OAuth("a", "work", "a", null);
+            File.WriteAllText(auth, a, Utf8);
+            var service = new AccountProfileService(home, vault, delegate { }, null);
+            service.SaveCurrent();
+            string id = service.ListAccounts().Single().Id;
+            Reject(delegate { service.RemoveSaved(id); });
+            Reject(delegate { service.RenameSaved(id, new string('a', 25)); });
+            service.RenameSaved(id, "  personal-alias ");
+            string label = Directory.GetFiles(vault, "*.label", SearchOption.AllDirectories).Single();
+            Check(service.ListAccounts().Single().Label == "personal-alias" &&
+                !Utf8.GetString(File.ReadAllBytes(label)).Contains("personal-alias"), "unencrypted or lost label");
+            service.RenameSaved(id, "");
+            Check(!File.Exists(label), "clearing label failed");
+            service.RenameSaved(id, "主号");
+            File.WriteAllText(auth, OAuth("a", "work", "renewed", null), Utf8);
+            service.SaveCurrent();
+            string b = OAuth("b", "work", "b", null);
+            File.WriteAllText(auth, b, Utf8);
+            service.SaveCurrent();
+            Check(service.ListAccounts().Single(x => x.Id == id).Label == "主号", "lost label after rotation");
+            service.RemoveSaved(id);
+            Check(File.ReadAllText(auth) == b && service.ListAccounts().Single().IsActive &&
+                Directory.GetFiles(vault, id + ".*", SearchOption.AllDirectories).Length == 0, "profile removal leaked or removed active data");
+            Console.WriteLine("PASS encrypted account labels, clearing, active guard and permanent local archive removal");
         }
 
         private static void TestReplaceContention(string root)

@@ -26,6 +26,8 @@ namespace CodexUsageMonitor
                 Environment.SetEnvironmentVariable("CODEX_ACCESS_TOKEN", "test-only-environment-override");
                 CheckMalformedResponses();
                 CheckFinalResponseBeforeExit(home);
+                CheckSavedQuota(home);
+                CheckAlerts();
                 Run(home);
                 Console.WriteLine("PASS response ownership, mismatch backoff, missing owner, personal/no-window quota, malformed responses, late replies, final reply before EOF, offline cache, revoked login, recovery, profile switch, API key, keyring and logout");
                 return 0;
@@ -66,6 +68,66 @@ namespace CodexUsageMonitor
                     throw new Exception("Final quota reply or subsequent EOF was lost.");
             }
             File.Delete(mode);
+        }
+
+        private static void CheckSavedQuota(string home)
+        {
+            string vault = Path.Combine(home, "overview");
+            var accounts = new AccountProfileService(home, vault, delegate { }, null);
+            SetLogin(home, "B");
+            accounts.SaveCurrent();
+            string id = AccountProfileService.GetActiveIdentity();
+            bool rejected = false;
+            try { accounts.ReadSavedQuota(id, CancellationToken.None); }
+            catch (InvalidOperationException) { rejected = true; }
+            if (!rejected) throw new Exception("Active credential queried twice");
+            SetLogin(home, "A");
+            string path = Path.Combine(home, "auth.json");
+            string original = File.ReadAllText(path);
+            try
+            {
+                Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", "renew-error");
+                bool failed = false;
+                try { accounts.ReadSavedQuota(id, CancellationToken.None); }
+                catch (InvalidOperationException) { failed = true; }
+                if (!failed) throw new Exception("Missing simulated quota failure");
+                foreach (string mode in new[] { "wrong-owner", "foreign-login" })
+                {
+                    Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", mode);
+                    rejected = false;
+                    try { accounts.ReadSavedQuota(id, CancellationToken.None); }
+                    catch (InvalidOperationException) { rejected = true; }
+                    if (!rejected) throw new Exception("Quota accepted " + mode);
+                }
+                Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", null);
+                UsageSnapshot reading = accounts.ReadSavedQuota(id, CancellationToken.None);
+                if (reading.ProfileId != id || reading.MostConstrainedWindow.RemainingPercent != 72 ||
+                    File.ReadAllText(path) != original || Directory.GetDirectories(vault, "login-*", SearchOption.AllDirectories).Length != 0)
+                    throw new Exception("Lost rotated login, changed active credentials or retained temporary login");
+                accounts.Switch(id);
+                if (!File.ReadAllText(path).Contains("fixture-renewed")) throw new Exception("Switch lost renewed credential");
+            }
+            finally { Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", null); }
+            Console.WriteLine("PASS inactive quota isolation, rotation on RPC failure, owner mismatch, cleanup and next switch");
+        }
+
+        private static void CheckAlerts()
+        {
+            var alerts = new QuotaAlerts();
+            var snapshot = new UsageSnapshot { ProfileId = "a" };
+            var window = new RateWindow { WindowDurationMinutes = 300, ResetsAt = DateTimeOffset.UtcNow.AddHours(1) };
+            snapshot.Windows.Add(window);
+            Func<int, int> read = percent => { window.RemainingPercent = percent; return alerts.Observe(snapshot); };
+            if (read(21) != 0 || read(20) != 20 || read(15) != 0 || read(10) != 10 ||
+                read(5) != 5 || read(0) != 0 || alerts.Observe(null) != 0 || read(5) != 0)
+                throw new Exception("Incorrect alert thresholds");
+            snapshot.ProfileId = "b";
+            if (read(4) != 5) throw new Exception("Alert suppressed for B");
+            snapshot.ProfileId = "a";
+            if (read(4) != 0) throw new Exception("Switch repeated alert");
+            window.ResetsAt = window.ResetsAt.Value.AddHours(5);
+            if (read(9) != 10) throw new Exception("New cycle alert suppressed");
+            Console.WriteLine("PASS 20/10/5 alerts, skipped thresholds, reconnect, distinct accounts and new window");
         }
 
         private static void Run(string home)
@@ -294,6 +356,12 @@ namespace CodexUsageMonitor
                         {
                             string modePath = Path.Combine(home, "response-mode");
                             string mode = File.Exists(modePath) ? File.ReadAllText(modePath) : null;
+                            if (Path.GetFileName(home).StartsWith("login-", StringComparison.Ordinal))
+                            {
+                                mode = Environment.GetEnvironmentVariable("QUOTA_ISOLATED_TEST");
+                                if (mode == "renew-error") { SetLogin(home, account, true); mode = "offline"; }
+                                if (mode == "foreign-login") SetLogin(home, "C");
+                            }
                             if (mode == "auth-required")
                             {
                                 Console.WriteLine(Json.Serialize(new { id = id, error = new { code = -32600,

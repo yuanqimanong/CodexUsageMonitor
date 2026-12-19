@@ -13,8 +13,13 @@ namespace CodexUsageMonitor
     {
         private const string SwitchHint = "切换前请退出 Codex/ChatGPT 桌面应用和 Codex CLI，切换后重新打开。";
         private AccountProfileService profiles;
-        private CancellationTokenSource login;
-        private TaskCompletionSource<bool> loginFinished;
+        private CancellationTokenSource cancellation;
+        private TaskCompletionSource<bool> finished;
+        private readonly Dictionary<string, string> readings = new Dictionary<string, string>();
+        private AccountProfileInfo active;
+        private UsageSnapshot liveQuota;
+        private MonitorStatus connection;
+        private AccountRow editing;
         private bool busy;
         private bool refreshPending;
         private bool hasCurrent;
@@ -23,7 +28,7 @@ namespace CodexUsageMonitor
 
         public Action<string> SwitchAccount { get; set; }
         public bool IsInteracting { get; private set; }
-        public double PreferredHeight { get { return 325; } }
+        public double PreferredHeight { get { return 370; } }
         private AccountProfileService Profiles { get { return profiles ?? (profiles = new AccountProfileService()); } }
 
         public AccountsPanel()
@@ -36,8 +41,109 @@ namespace CodexUsageMonitor
         public void RefreshAccounts()
         {
             if (disposed || !IsVisible) return;
-            if (busy) { refreshPending = true; return; }
+            if (busy || editing != null) { refreshPending = true; return; }
             Run(null, null, null);
+        }
+
+        internal void SetCurrentQuota(UsageSnapshot snapshot)
+        {
+            liveQuota = snapshot;
+            if (snapshot == null) connection = null;
+            RenderCurrentQuota();
+        }
+
+        internal void SetConnection(MonitorStatus status)
+        {
+            connection = status;
+            RenderCurrentQuota();
+        }
+
+        private void RenderCurrentQuota()
+        {
+            CurrentQuota.Text = active == null ? "" : active.Kind == "API key" ? "无订阅额度" :
+                liveQuota != null && liveQuota.ProfileId == active.Id ?
+                (connection != null && connection.IsStale ? "上次读数 · " : "") + QuotaText(liveQuota) :
+                connection != null && !connection.IsConnected ? connection.Message : "正在读取额度…";
+        }
+
+        private static string QuotaText(UsageSnapshot quota)
+        {
+            RateWindow window = quota.MostConstrainedWindow;
+            string value = window == null ? (quota.UnlimitedCredits == true ? "无限" : "暂无窗口") :
+                "剩余 " + window.RemainingPercent + "%" + (window.ResetsAt.HasValue ?
+                    " · " + window.ResetsAt.Value.ToLocalTime().ToString("MM-dd HH:mm") + " 重置" : "");
+            return value + " · " + quota.FetchedAt.ToLocalTime().ToString("HH:mm") + " 读取";
+        }
+
+        private void Quota_Click(object sender, RoutedEventArgs args)
+        {
+            var ids = AccountList.Items.Cast<AccountRow>().Where(row => row.CanQuery).Select(row => row.Id).ToList();
+            if (ids.Count == 0) return;
+            RunCancellable(delegate(CancellationToken token)
+            {
+                foreach (string id in ids)
+                {
+                    token.ThrowIfCancellationRequested();
+                    string result;
+                    try { result = QuotaText(Profiles.ReadSavedQuota(id, token)); }
+                    catch (Exception ex)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        bool invalid;
+                        UsageMonitorService.BuildFriendlyError(ex, out invalid);
+                        result = invalid ? "需要重新登录" : "查询失败，请重试";
+                    }
+                    string profile = id;
+                    Dispatcher.BeginInvoke(new Action(delegate { if (!disposed) readings[profile] = result; }));
+                }
+            }, "正在逐个读取其他账号的额度…", "已检查其他账号的额度，详情见各账号。", "取消刷新");
+        }
+
+        private void Edit_Click(object sender, RoutedEventArgs args)
+        {
+            if (busy || disposed) return;
+            editing = sender == LabelButton ? new AccountRow(active, null) : (AccountRow)((Button)sender).DataContext;
+            IsInteracting = true;
+            EditorName.Text = editing.Name + " · " + editing.ShortId;
+            LabelText.Text = editing.Label ?? "";
+            RemoveButton.Visibility = sender == LabelButton ? Visibility.Collapsed : Visibility.Visible;
+            Editor.Visibility = Visibility.Visible;
+            UpdateButtons();
+            LabelText.Focus();
+            LabelText.SelectAll();
+        }
+
+        private void CloseEditor()
+        {
+            editing = null;
+            IsInteracting = false;
+            Editor.Visibility = Visibility.Collapsed;
+            LabelText.Clear();
+            UpdateButtons();
+        }
+
+        private void Dismiss_Click(object sender, RoutedEventArgs args)
+        {
+            CloseEditor();
+            if (refreshPending) { refreshPending = false; RefreshAccounts(); }
+        }
+
+        private void Rename_Click(object sender, RoutedEventArgs args)
+        {
+            string id = editing.Id, value = LabelText.Text;
+            CloseEditor();
+            Run(() => Profiles.RenameSaved(id, value), "正在保存备注…", "本机备注已更新。");
+        }
+
+        private void Remove_Click(object sender, RoutedEventArgs args)
+        {
+            string id = editing.Id;
+            if (MessageBox.Show("移除 " + editing.Name + "（" + editing.ShortId +
+                "）的本机登录存档、备份、备注和宠物偏好？\n再次添加需要重新登录。Codex 会话和宠物文件会保留。",
+                BuildInfo.ProductName, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            CloseEditor();
+            readings.Remove(id);
+            Run(() => Profiles.RemoveSaved(id), "正在移除存档…", "已移除本机账号存档。");
         }
 
         private void Save_Click(object sender, RoutedEventArgs args)
@@ -47,23 +153,30 @@ namespace CodexUsageMonitor
 
         private void Login_Click(object sender, RoutedEventArgs args)
         {
-            if (disposed || busy) return;
-            login = new CancellationTokenSource();
-            CancellationToken token = login.Token;
-            loginFinished = new TaskCompletionSource<bool>();
+            readings.Clear();
+            RunCancellable(token => Profiles.Login(token), "请在浏览器中完成 Codex 登录。", "登录凭据已保存，可从列表切换账号。", "取消登录");
+        }
+
+        private void RunCancellable(Action<CancellationToken> action, string progress, string success, string cancel)
+        {
+            if (disposed || busy || editing != null) return;
+            CancelButton.Content = cancel;
+            cancellation = new CancellationTokenSource();
+            CancellationToken token = cancellation.Token;
+            finished = new TaskCompletionSource<bool>();
             Run(delegate
             {
-                try { Profiles.Login(token); }
-                finally { loginFinished.SetResult(true); }
-            }, "请在浏览器中完成 Codex 登录。", "登录凭据已保存，可从列表切换账号。");
+                try { action(token); }
+                finally { finished.SetResult(true); }
+            }, progress, success);
         }
 
         private void Cancel_Click(object sender, RoutedEventArgs args)
         {
-            if (login == null) return;
+            if (cancellation == null) return;
             CancelButton.IsEnabled = false;
-            SetStatus("正在取消登录…", false);
-            login.Cancel();
+            SetStatus("正在取消…", false);
+            cancellation.Cancel();
         }
 
         private void Switch_Click(object sender, RoutedEventArgs args)
@@ -106,7 +219,7 @@ namespace CodexUsageMonitor
             {
                 worker.Dispose();
                 busy = IsInteracting = false;
-                if (login != null) { login.Dispose(); login = null; loginFinished = null; }
+                if (cancellation != null) { cancellation.Dispose(); cancellation = null; finished = null; }
                 if (disposed) return;
                 Exception error = args.Error;
                 if (error != null)
@@ -119,7 +232,7 @@ namespace CodexUsageMonitor
                         EmptyState.Visibility = Visibility.Collapsed;
                     }
                     bool canceled = error is OperationCanceledException;
-                    SetStatus(canceled ? "已取消登录。" : error is InvalidOperationException
+                    SetStatus(canceled ? "已取消操作。" : error is InvalidOperationException
                         ? error.Message : "无法访问账号凭据，请确认当前 Windows 用户有相应权限后重试。", !canceled);
                 }
                 else if (operation == null)
@@ -139,13 +252,16 @@ namespace CodexUsageMonitor
 
         private void UpdateButtons()
         {
-            SaveButton.IsEnabled = !busy && hasCurrent;
-            ReapplyButton.IsEnabled = !busy && SwitchAccount != null;
-            LoginButton.IsEnabled = !busy;
-            LoginButton.Visibility = login == null ? Visibility.Visible : Visibility.Collapsed;
-            CancelButton.Visibility = login == null ? Visibility.Collapsed : Visibility.Visible;
-            CancelButton.IsEnabled = login != null && !login.IsCancellationRequested;
-            AccountList.IsEnabled = !busy && SwitchAccount != null;
+            bool ready = !busy && editing == null;
+            SaveButton.IsEnabled = ready && hasCurrent;
+            LabelButton.IsEnabled = ready;
+            ReapplyButton.IsEnabled = ready && SwitchAccount != null;
+            LoginButton.IsEnabled = ready;
+            QuotaButton.IsEnabled = ready && AccountList.Items.Cast<AccountRow>().Any(row => row.CanQuery);
+            LoginButton.Visibility = cancellation == null ? Visibility.Visible : Visibility.Collapsed;
+            CancelButton.Visibility = cancellation == null ? Visibility.Collapsed : Visibility.Visible;
+            CancelButton.IsEnabled = cancellation != null && !cancellation.IsCancellationRequested;
+            AccountList.IsEnabled = ready && SwitchAccount != null;
         }
 
         private void SetStatus(string message, bool error)
@@ -157,23 +273,33 @@ namespace CodexUsageMonitor
         private void Render(IList<AccountProfileInfo> accounts)
         {
             AccountProfileInfo current = accounts.FirstOrDefault(account => account.IsActive);
+            active = current;
+            if (active != null) readings.Remove(active.Id);
+            RenderCurrentQuota();
             hasCurrent = current != null;
             CurrentName.Text = hasCurrent ? AccountName(current) :
                 Profiles.LiveLoginDamaged ? "登录文件异常，切换前将加密备份" : "尚未登录";
-            CurrentDetail.Text = hasCurrent ? Describe(current) +
+            CurrentDetail.Text = hasCurrent ? (current.Label == null ? "" : current.Label + " · ") + Describe(current) +
                 (current.ProfileUnavailable ? " · 存档不可用" : "") : "";
             CurrentDetail.Visibility = hasCurrent ? Visibility.Visible : Visibility.Collapsed;
             SaveButton.Content = hasCurrent && current.ProfileUnavailable ? "修复存档" :
                 hasCurrent && current.IsSaved ? "更新存档" : "保存当前";
             ReapplyButton.Tag = hasCurrent && current.IsSaved ? current.Id : null;
             ReapplyButton.Visibility = ReapplyButton.Tag == null ? Visibility.Collapsed : Visibility.Visible;
+            LabelButton.Visibility = ReapplyButton.Visibility;
 
             var rows = accounts.Where(account => (account.IsSaved || account.ProfileUnavailable) && !account.IsActive)
-                .Select(account => new AccountRow(account)).ToList();
+                .Select(account =>
+                {
+                    string reading;
+                    readings.TryGetValue(account.Id, out reading);
+                    return new AccountRow(account, reading);
+                }).ToList();
             var previous = AccountList.ItemsSource as List<AccountRow>;
             // Preserve keyboard focus and scroll position when an automatic refresh finds no changes.
             if (previous == null || previous.Count != rows.Count || !previous.Zip(rows, (a, b) =>
-                a.Id == b.Id && a.Name == b.Name && a.Detail == b.Detail && a.ActionText == b.ActionText).All(equal => equal))
+                a.Id == b.Id && a.Name == b.Name && a.Detail == b.Detail && a.ActionText == b.ActionText &&
+                a.Quota == b.Quota && a.Label == b.Label).All(equal => equal))
                 AccountList.ItemsSource = rows;
             SavedCount.Text = "其他账号（" + rows.Count + "）";
             EmptyState.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -197,12 +323,12 @@ namespace CodexUsageMonitor
         public void Dispose()
         {
             disposed = true;
-            if (login != null)
+            if (cancellation != null)
             {
-                login.Cancel();
-                // Let the login worker terminate its child and remove its temporary credentials
+                cancellation.Cancel();
+                // Let the worker terminate its child and remove its temporary credentials
                 // before WPF shuts down the process. Worker cleanup never waits on the dispatcher.
-                loginFinished.Task.Wait(TimeSpan.FromSeconds(5));
+                finished.Task.Wait(TimeSpan.FromSeconds(5));
             }
         }
 
@@ -215,12 +341,22 @@ namespace CodexUsageMonitor
             public bool CanSwitch { get; private set; }
             public string ActionName { get { return ActionText + " " + Name; } }
 
-            public AccountRow(AccountProfileInfo account)
+            public string ShortId { get; private set; }
+            public string Label { get; private set; }
+            public string Quota { get; private set; }
+            public bool CanQuery { get; private set; }
+
+            public AccountRow(AccountProfileInfo account, string reading)
             {
                 Id = account.Id;
-                Name = AccountName(account);
+                ShortId = account.ShortId;
+                Label = account.Label;
+                Name = (Label == null ? "" : Label + " · ") + AccountName(account);
                 Detail = Describe(account);
                 CanSwitch = account.IsSaved;
+                CanQuery = CanSwitch && !account.ProfileUnavailable && account.Kind == "ChatGPT";
+                Quota = CanQuery ? reading ?? "点击「刷新额度」查询" :
+                    account.Kind == "API key" ? "无订阅额度" : "请先修复存档";
                 ActionText = "切换";
                 if (account.ProfileUnavailable)
                 {

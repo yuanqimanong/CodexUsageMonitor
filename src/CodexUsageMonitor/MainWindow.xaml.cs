@@ -29,6 +29,7 @@ namespace CodexUsageMonitor
         private const double CompactCornerRadius = 26;
 
         private readonly UsageMonitorService service;
+        private readonly QuotaAlerts quotaAlerts = new QuotaAlerts();
         private readonly SettingsStore settingsStore;
         private readonly MonitorSettings settings;
         private readonly DispatcherTimer countdownTimer;
@@ -132,6 +133,16 @@ namespace CodexUsageMonitor
                 new Forms.ToolStripMenuItem("立即刷新");
             refreshMenuItem.Click += delegate { service.Refresh(); };
             trayMenu.Items.Add(refreshMenuItem);
+            var alerts = new Forms.ToolStripMenuItem("低额度提醒（20% / 10% / 5%）")
+            {
+                CheckOnClick = true, Checked = settings.QuotaAlertsEnabled != false
+            };
+            alerts.Click += delegate
+            {
+                settings.QuotaAlertsEnabled = alerts.Checked;
+                SaveSettings();
+            };
+            trayMenu.Items.Add(alerts);
             trayMenu.Items.Add(new Forms.ToolStripSeparator());
 
             topMostMenuItem = new Forms.ToolStripMenuItem("始终置顶");
@@ -455,6 +466,15 @@ namespace CodexUsageMonitor
                 if (AccountsView.IsVisible) AccountsView.RefreshAccounts();
             }
             snapshot = latest.Snapshot;
+            AccountsView.SetCurrentQuota(snapshot);
+            if (settings.QuotaAlertsEnabled != false && quotaAlerts.Observe(snapshot) != 0)
+            {
+                RateWindow window = snapshot.MostConstrainedWindow;
+                string reset = window.ResetsAt.HasValue
+                    ? "，预计 " + window.ResetsAt.Value.ToLocalTime().ToString("MM-dd HH:mm") + " 重置" : "";
+                trayIcon.ShowBalloonTip(6000, BuildInfo.ProductName,
+                    "当前账号剩余额度 " + window.RemainingPercent + "%" + reset + "。", Forms.ToolTipIcon.Warning);
+            }
             RenderSnapshot();
         }
 
@@ -476,6 +496,7 @@ namespace CodexUsageMonitor
                 {
                     if (exiting || eventArgs.Generation != service.Generation) return;
                     monitorStatus = eventArgs.Status;
+                    AccountsView.SetConnection(monitorStatus);
                     RenderStatus();
                 }));
         }

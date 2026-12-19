@@ -21,6 +21,7 @@ namespace CodexUsageMonitor
         private bool paused;
         private bool disposed;
         private string credentialRevision;
+        private string activeProfileId;
         private long authWriteTime;
         private long configWriteTime;
         private DateTime verifyIdentityBy;
@@ -136,6 +137,7 @@ namespace CodexUsageMonitor
                     verifyIdentityBy = DateTime.UtcNow.AddSeconds(identity == "unavailable" ? 2 : 15);
                     bool changed = credentialRevision != null && credentialRevision != revision;
                     credentialRevision = revision;
+                    activeProfileId = identity.StartsWith("chatgpt-", StringComparison.Ordinal) ? identity : null;
                     if (changed) InvalidateLocked("账号登录已更新，正在读取额度…");
                     return accountId;
                 }
@@ -238,6 +240,7 @@ namespace CodexUsageMonitor
                                 break;
                             }
                             UsageSnapshot snapshot = RateLimitParser.Parse(response);
+                            snapshot.ProfileId = activeProfileId;
                             lastSnapshot = snapshot;
                             attempt = 0;
                             PublishSnapshot(snapshot, current);
@@ -302,7 +305,7 @@ namespace CodexUsageMonitor
             return baseDelay + random.Next(0, Math.Max(1, baseDelay / 4 + 1));
         }
 
-        private static string BuildFriendlyError(Exception error, out bool loginRequired)
+        internal static string BuildFriendlyError(Exception error, out bool loginRequired)
         {
             loginRequired = false;
             string message = error.Message ?? string.Empty;
