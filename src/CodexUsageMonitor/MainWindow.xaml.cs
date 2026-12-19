@@ -93,6 +93,16 @@ namespace CodexUsageMonitor
                 using (service.PauseForAccountSwitch())
                     new AccountProfileService().Switch(id);
             };
+            AccountsView.RestartAccount = id =>
+            {
+                using (service.PauseForAccountSwitch())
+                {
+                    var profiles = new AccountProfileService();
+                    profiles.ValidateSwitchTarget(id);
+                    CodexDesktopRestart.Switch(() => profiles.Switch(id));
+                }
+            };
+            AccountsView.RefreshLiveQuota = service.Refresh;
 
             countdownTimer = new DispatcherTimer();
             countdownTimer.Interval = TimeSpan.FromSeconds(1);
@@ -196,6 +206,7 @@ namespace CodexUsageMonitor
                 Dispatcher.BeginInvoke(new Action(ToggleStartup));
             };
             trayMenu.Items.Add(startupMenuItem);
+            AddUpdateMenu(trayMenu);
             trayMenu.Items.Add(new Forms.ToolStripSeparator());
 
             Forms.ToolStripMenuItem exitMenuItem =
@@ -286,6 +297,7 @@ namespace CodexUsageMonitor
             SaveSettings();
             CancelPendingDrag();
             countdownTimer.Stop();
+            updateTimer.Stop();
             collapseTimer.Stop();
             expandTimer.Stop();
             ChatView.Dispose();

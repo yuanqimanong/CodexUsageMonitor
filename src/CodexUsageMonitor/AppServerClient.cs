@@ -204,9 +204,18 @@ namespace CodexUsageMonitor
 
         public string ReadCredentialStore()
         {
+            return CredentialStore(ReadConfiguration());
+        }
+
+        public IDictionary<string, object> ReadConfiguration()
+        {
             var result = Call("config/read", new Dictionary<string, object> { { "includeLayers", false } },
                 TimeSpan.FromSeconds(8));
-            var config = JsonValue.AsObject(JsonValue.Get(result, "config"));
+            return JsonValue.AsObject(JsonValue.Get(result, "config"));
+        }
+
+        internal static string CredentialStore(IDictionary<string, object> config)
+        {
             object value;
             if (config == null || !config.TryGetValue("cli_auth_credentials_store", out value))
                 throw new InvalidOperationException("Codex 未返回凭据存储配置。");

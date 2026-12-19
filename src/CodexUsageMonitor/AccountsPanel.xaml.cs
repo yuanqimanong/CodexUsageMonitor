@@ -11,7 +11,7 @@ namespace CodexUsageMonitor
 {
     public partial class AccountsPanel : UserControl, IDisposable
     {
-        private const string SwitchHint = "切换前请退出 Codex/ChatGPT 桌面应用和 Codex CLI，切换后重新打开。";
+        private const string SwitchHint = "请先结束任务和 CLI。普通切换需退出客户端，也可选「切换并重启」。";
         private AccountProfileService profiles;
         private CancellationTokenSource cancellation;
         private TaskCompletionSource<bool> finished;
@@ -27,6 +27,8 @@ namespace CodexUsageMonitor
         private bool disposed;
 
         public Action<string> SwitchAccount { get; set; }
+        public Action<string> RestartAccount { get; set; }
+        public Action RefreshLiveQuota { get; set; }
         public bool IsInteracting { get; private set; }
         public double PreferredHeight { get { return 370; } }
         private AccountProfileService Profiles { get { return profiles ?? (profiles = new AccountProfileService()); } }
@@ -63,7 +65,8 @@ namespace CodexUsageMonitor
             CurrentQuota.Text = active == null ? "" : active.Kind == "API key" ? "无订阅额度" :
                 liveQuota != null && liveQuota.ProfileId == active.Id ?
                 (connection != null && connection.IsStale ? "上次读数 · " : "") + QuotaText(liveQuota) :
-                connection != null && !connection.IsConnected ? connection.Message : "正在读取额度…";
+                connection != null && connection.ProfileId == active.Id && !connection.IsConnected ?
+                    connection.Message : "正在读取额度…";
         }
 
         private static string QuotaText(UsageSnapshot quota)
@@ -77,8 +80,9 @@ namespace CodexUsageMonitor
 
         private void Quota_Click(object sender, RoutedEventArgs args)
         {
+            if (RefreshLiveQuota != null) RefreshLiveQuota();
             var ids = AccountList.Items.Cast<AccountRow>().Where(row => row.CanQuery).Select(row => row.Id).ToList();
-            if (ids.Count == 0) return;
+            if (ids.Count == 0) { SetStatus("已请求刷新当前账号额度。", false); return; }
             RunCancellable(delegate(CancellationToken token)
             {
                 foreach (string id in ids)
@@ -185,6 +189,31 @@ namespace CodexUsageMonitor
             SwitchTo(row.Id, "正在切换至 " + row.Name + "…");
         }
 
+        private void Restart_Click(object sender, RoutedEventArgs args)
+        {
+            var row = (AccountRow)((Button)sender).DataContext;
+            var restart = RestartAccount;
+            if (busy || disposed || restart == null) return;
+            IsInteracting = true;
+            var answer = MessageBox.Show("将请求关闭 Codex，切换至 " + row.Name + "（" + row.ShortId +
+                "）后重新打开。\n请先保存工作并结束任务，未完成的任务可能中断。若客户端仍在运行，将取消切换。\n继续吗？",
+                BuildInfo.ProductName, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            IsInteracting = false;
+            if (answer == MessageBoxResult.Yes)
+                Run(() => restart(row.Id), "正在等待 Codex 正常退出…", "账号已切换，已请求打开 Codex。");
+        }
+
+        private void Health_Click(object sender, RoutedEventArgs args)
+        {
+            string confirmedId = connection != null && connection.IsConnected && liveQuota != null &&
+                liveQuota.FetchedAt >= DateTimeOffset.Now.AddMinutes(-2) ? liveQuota.ProfileId : null;
+            string rejectedId = connection != null && connection.LoginRequired ? connection.ProfileId : null;
+            if (RefreshLiveQuota != null) RefreshLiveQuota();
+            string report = null;
+            Run(() => report = Profiles.CheckHealth(confirmedId, rejectedId), "正在检查登录、存档与沙箱配置…",
+                null, () => report);
+        }
+
         private void Reapply_Click(object sender, RoutedEventArgs args)
         {
             SwitchTo(ReapplyButton.Tag as string, "正在重新应用当前登录…");
@@ -198,7 +227,7 @@ namespace CodexUsageMonitor
         }
 
         // Perform DPAPI/file access and interactive login away from the WPF dispatcher.
-        private void Run(Action operation, string progress, string success)
+        private void Run(Action operation, string progress, string success, Func<string> resultMessage = null)
         {
             if (disposed || busy) return;
             busy = true;
@@ -241,7 +270,7 @@ namespace CodexUsageMonitor
                     if (readFailed) SetStatus(SwitchHint, false);
                     readFailed = false;
                 }
-                else SetStatus(success, false);
+                else SetStatus(resultMessage == null ? success : resultMessage(), false);
                 UpdateButtons();
                 bool reread = refreshPending || operation != null;
                 refreshPending = false;
@@ -257,7 +286,9 @@ namespace CodexUsageMonitor
             LabelButton.IsEnabled = ready;
             ReapplyButton.IsEnabled = ready && SwitchAccount != null;
             LoginButton.IsEnabled = ready;
-            QuotaButton.IsEnabled = ready && AccountList.Items.Cast<AccountRow>().Any(row => row.CanQuery);
+            HealthButton.IsEnabled = ready;
+            QuotaButton.IsEnabled = ready && ((active != null && active.Kind == "ChatGPT") ||
+                AccountList.Items.Cast<AccountRow>().Any(row => row.CanQuery));
             LoginButton.Visibility = cancellation == null ? Visibility.Visible : Visibility.Collapsed;
             CancelButton.Visibility = cancellation == null ? Visibility.Collapsed : Visibility.Visible;
             CancelButton.IsEnabled = cancellation != null && !cancellation.IsCancellationRequested;

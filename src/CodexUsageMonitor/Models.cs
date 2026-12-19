@@ -76,6 +76,8 @@ namespace CodexUsageMonitor
         }
 
         public string Message { get; private set; }
+        public string ProfileId { get; internal set; }
+        public bool LoginRequired { get; internal set; }
         public bool IsConnected { get; private set; }
         public bool IsStale { get; private set; }
     }

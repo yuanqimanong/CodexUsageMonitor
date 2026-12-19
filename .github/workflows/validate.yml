@@ -26,3 +26,6 @@ jobs:
       - name: Session metrics
         if: ${{ !cancelled() }}
         run: .\scripts\Test-SessionMetrics.ps1
+      - name: Verify update checks, file replacement and recovery
+        if: ${{ !cancelled() }}
+        run: .\scripts\Test-ReleaseUpdater.ps1

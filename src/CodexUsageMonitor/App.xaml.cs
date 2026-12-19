@@ -38,6 +38,12 @@ namespace CodexUsageMonitor
 
         protected override void OnStartup(StartupEventArgs eventArgs)
         {
+            if (eventArgs.Args.Length > 0 && eventArgs.Args[0] == "--after-update" &&
+                !ReleaseUpdater.AwaitPrevious(eventArgs.Args))
+            {
+                Shutdown(1);
+                return;
+            }
             bool shutdownRequested = eventArgs.Args.Contains("--shutdown", StringComparer.OrdinalIgnoreCase);
             bool background = eventArgs.Args.Contains("--background", StringComparer.OrdinalIgnoreCase);
             bool trayOnly = eventArgs.Args.Contains("--tray-only", StringComparer.OrdinalIgnoreCase);

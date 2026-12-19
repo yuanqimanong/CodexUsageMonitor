@@ -323,7 +323,7 @@ namespace CodexUsageMonitor
             }
         }
 
-        private static bool IsUserProcess(int pid, SecurityIdentifier user)
+        internal static bool IsUserProcess(int pid, SecurityIdentifier user)
         {
             // Process.Handle requests broad access. Query only the owner of the process token
             // so that another Windows user's Codex in the same terminal session is excluded.

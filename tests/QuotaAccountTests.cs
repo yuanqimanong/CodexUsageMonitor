@@ -99,6 +99,32 @@ namespace CodexUsageMonitor
                     catch (InvalidOperationException) { rejected = true; }
                     if (!rejected) throw new Exception("Quota accepted " + mode);
                 }
+                Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", "wait");
+                using (var stop = new CancellationTokenSource())
+                {
+                    string signal = Path.Combine(home, "query-pending");
+                    Environment.SetEnvironmentVariable("QUOTA_FIXTURE", home);
+                    var cancel = new Thread(new ThreadStart(delegate
+                    {
+                        for (int i = 0; i < 250 && !File.Exists(signal); i++) Thread.Sleep(20);
+                        stop.Cancel();
+                    }));
+                    cancel.Start();
+                    bool interrupted = false;
+                    try { accounts.ReadSavedQuota(id, stop.Token); }
+                    catch (Exception) { interrupted = stop.IsCancellationRequested; }
+                    cancel.Join();
+                    if (!interrupted || !File.Exists(signal)) throw new Exception("Saved quota request was not interrupted");
+                    File.Delete(signal);
+                }
+                Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", "external");
+                rejected = false;
+                try { accounts.ReadSavedQuota(id, CancellationToken.None); }
+                catch (InvalidOperationException) { rejected = true; }
+                if (!rejected || AccountProfileService.GetActiveIdentity() != id)
+                    throw new Exception("External login during an inactive query went unnoticed");
+                SetLogin(home, "A");
+                Environment.SetEnvironmentVariable("QUOTA_FIXTURE", null);
                 Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", null);
                 UsageSnapshot reading = accounts.ReadSavedQuota(id, CancellationToken.None);
                 if (reading.ProfileId != id || reading.MostConstrainedWindow.RemainingPercent != 72 ||
@@ -359,6 +385,14 @@ namespace CodexUsageMonitor
                             if (Path.GetFileName(home).StartsWith("login-", StringComparison.Ordinal))
                             {
                                 mode = Environment.GetEnvironmentVariable("QUOTA_ISOLATED_TEST");
+                                string fixture = Environment.GetEnvironmentVariable("QUOTA_FIXTURE");
+                                if (mode == "wait")
+                                {
+                                    File.WriteAllText(Path.Combine(fixture, "query-pending"), "");
+                                    Console.ReadLine();
+                                    return 0;
+                                }
+                                if (mode == "external") SetLogin(fixture, account, true);
                                 if (mode == "renew-error") { SetLogin(home, account, true); mode = "offline"; }
                                 if (mode == "foreign-login") SetLogin(home, "C");
                             }

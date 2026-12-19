@@ -71,9 +71,11 @@ HKCU\Software\Microsoft\Windows\CurrentVersion\Run\CodexUsageMonitor
 
 ## 网络边界
 
-应用代码自身不实现独立 HTTP 客户端、遥测、广告或自动更新服务。它启动本地
+应用不含遥测或广告。它启动本地
 `codex app-server` 子进程；该子进程会按照 Codex Desktop 的正常认证和服务流程与
 OpenAI 通信。用户仍受其 Codex 产品条款和隐私政策约束。
+
+手动检查更新或主动开启每日检查后，监视器会通过 HTTPS 请求 GitHub 上本项目的最新正式版信息。确认安装时才下载校验清单和 EXE。请求带有应用版本，GitHub 及其文件分发服务可见来源 IP。更新检查不会发送 Codex 登录、账号备注、会话内容、设备标识或本地目录。开关及上次检查时间保存在 `settings.json`，直接运行版升级备份保留在 EXE 同目录。
 
 ## 日志风险
 

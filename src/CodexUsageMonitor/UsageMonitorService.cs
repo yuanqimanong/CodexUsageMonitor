@@ -169,12 +169,12 @@ namespace CodexUsageMonitor
             ClearSnapshotLocked(message);
         }
 
-        private void ClearSnapshotLocked(string message)
+        private void ClearSnapshotLocked(string message, bool loginRequired = false)
         {
             generation++;
             lastSnapshot = null;
             PublishSnapshot(null, generation);
-            PublishStatus(message, false, false, generation);
+            PublishStatus(message, false, false, generation, loginRequired);
         }
 
         private void Run()
@@ -264,10 +264,10 @@ namespace CodexUsageMonitor
                             string message = BuildFriendlyError(error, out loginRequired);
                             if (loginRequired && lastSnapshot != null)
                             {
-                                ClearSnapshotLocked(message);
+                                ClearSnapshotLocked(message, true);
                                 current = generation;
                             }
-                            else PublishStatus(message, false, lastSnapshot != null, current);
+                            else PublishStatus(message, false, lastSnapshot != null, current, loginRequired);
                             retryDelay = GetRetryDelaySeconds(++attempt);
                         }
                     }
@@ -349,11 +349,12 @@ namespace CodexUsageMonitor
             if (handler != null) handler(this, new UsageSnapshotEventArgs(snapshot, current));
         }
 
-        private void PublishStatus(string message, bool connected, bool stale, int current)
+        private void PublishStatus(string message, bool connected, bool stale, int current, bool loginRequired = false)
         {
             EventHandler<MonitorStatusEventArgs> handler = StatusChanged;
             if (handler != null)
-                handler(this, new MonitorStatusEventArgs(new MonitorStatus(message, connected, stale), current));
+                handler(this, new MonitorStatusEventArgs(new MonitorStatus(message, connected, stale)
+                    { ProfileId = activeProfileId, LoginRequired = loginRequired }, current));
         }
 
         public void Dispose()

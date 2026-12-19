@@ -260,6 +260,19 @@ internal static class WindowInteractionTests
         panel.Arrange(new Rect(0, 0, 460, panel.PreferredHeight));
         panel.UpdateLayout();
         Require(((TextBlock)panel.FindName("CurrentName")).Text == "sam@example.test", "The active account shows its full email");
+        Type quotaType = typeof(MainWindow).Assembly.GetType("CodexUsageMonitor.UsageSnapshot", true);
+        object quota = Activator.CreateInstance(quotaType, true);
+        quotaType.GetProperty("ProfileId").SetValue(quota, "test-0", null);
+        quotaType.GetProperty("UnlimitedCredits").SetValue(quota, true, null);
+        var publish = panel.GetType().GetMethod("SetCurrentQuota", PrivateInstance);
+        publish.Invoke(panel, new object[] { quota });
+        var currentQuota = (TextBlock)panel.FindName("CurrentQuota");
+        Require(currentQuota.Text.Contains("无限"), "The active account shows live quota");
+        quotaType.GetProperty("ProfileId").SetValue(quota, "test-1", null);
+        publish.Invoke(panel, new object[] { quota });
+        Require(!currentQuota.Text.Contains("无限"), "A different account's reading cannot appear in the active card");
+        publish.Invoke(panel, new object[] { null });
+        Pass("account page quota verified against active identity");
         Require(list.Items.Count == 11 && ((ScrollViewer)panel.FindName("AccountScroller")).ScrollableHeight > 0,
             "All other saved accounts remain reachable by scrolling");
         for (int i = 9; i <= 10; i++)
