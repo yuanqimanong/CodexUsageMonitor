@@ -5,6 +5,7 @@
 - Offer a confirmed switch and restart for the Microsoft Store desktop. Wait for all clients to exit and abort on busy clients.
 - Check the current login, encrypted profiles, effective sandbox configuration and Windows setup indicators without changing sandbox settings.
 - Support optional daily GitHub release checks. Confirm portable updates, verify the release digest, manifest and assembly version, and retain a backup.
+- Write portable plugin ZIP paths and check the literal entry names during packaging.
 - Add Windows CI coverage for live executable replacement, restart acknowledgement and recovery. This release includes the 2.0.1 and 2.1.0 changes below.
 
 ## 2.1.0

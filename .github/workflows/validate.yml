@@ -16,8 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: microsoft/setup-msbuild@v2
-      - name: Build the x64 desktop application
-        run: .\src\CodexUsageMonitor\build.ps1
+      - name: Build the x64 application and verify release archives
+        run: .\scripts\Build-ReleaseArtifacts.ps1 -OutputDirectory $env:RUNNER_TEMP
       - name: Account switching and pet recovery
         run: .\scripts\Test-AccountProfiles.ps1
       - name: Account quota and app-server replies
