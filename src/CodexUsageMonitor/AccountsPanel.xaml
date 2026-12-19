@@ -40,6 +40,7 @@
                 <DockPanel>
                     <TextBlock Text="当前账号" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
                     <TextBlock x:Name="CurrentQuota" Foreground="{DynamicResource AccentBrush}" FontWeight="SemiBold"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                TextAlignment="Right" TextTrimming="CharacterEllipsis" Margin="8,0,0,0"/>
                 </DockPanel>
                 <TextBlock x:Name="CurrentName" Grid.Row="1" Text="正在读取…" Margin="0,4,0,3"
@@ -89,12 +90,12 @@
                                     <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}" Margin="0,1,0,0"
                                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
                                     <TextBlock Text="{Binding Quota}" Foreground="{DynamicResource AccentBrush}"
-                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Quota}"/>
+                                               TextWrapping="Wrap" ToolTip="{Binding Quota}"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                     <Button Content="{Binding ActionText}" IsEnabled="{Binding CanSwitch}"
                                             AutomationProperties.Name="{Binding ActionName}"
-                                            ToolTip="切换前请退出 Codex/ChatGPT 桌面应用和 Codex CLI，切换后重新打开。"
+                                            ToolTip="切换前请退出 Codex 桌面应用和 CLI。将先核对目标账号额度，完成后请重新打开客户端。"
                                             Style="{StaticResource AccountButton}" Width="62" Foreground="{DynamicResource SecondaryTextBrush}"
                                             VerticalAlignment="Center" Click="Switch_Click"/>
                                     <Button Content="切换并重启" IsEnabled="{Binding CanSwitch}"

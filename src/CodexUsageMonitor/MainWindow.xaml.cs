@@ -37,6 +37,7 @@ namespace CodexUsageMonitor
         private readonly DispatcherTimer expandTimer;
         private readonly Forms.NotifyIcon trayIcon;
         private AboutWindow aboutWindow;
+        private QuotaHistoryWindow historyWindow;
         private readonly Forms.ToolStripMenuItem showMenuItem;
         private readonly Forms.ToolStripMenuItem topMostMenuItem;
         private readonly Forms.ToolStripMenuItem edgeSnapMenuItem;
@@ -145,6 +146,16 @@ namespace CodexUsageMonitor
                 SaveSettings();
             };
             trayMenu.Items.Add(alerts);
+            var recovery = new Forms.ToolStripMenuItem("额度恢复可用时提醒")
+            {
+                CheckOnClick = true, Checked = settings.QuotaRecoveryEnabled != false
+            };
+            recovery.Click += delegate
+            {
+                settings.QuotaRecoveryEnabled = recovery.Checked;
+                SaveSettings();
+            };
+            trayMenu.Items.Add(recovery);
             trayMenu.Items.Add(new Forms.ToolStripSeparator());
 
             topMostMenuItem = new Forms.ToolStripMenuItem("始终置顶");
@@ -275,6 +286,41 @@ namespace CodexUsageMonitor
             SyncVisibilityMenuText();
         }
 
+        private void History_Click(object sender, RoutedEventArgs args)
+        {
+            if (exiting || snapshot == null || displayedGeneration != service.Generation ||
+                !HistoryButton.IsEnabled) return;
+            if (historyWindow != null) { historyWindow.Activate(); return; }
+            historyWindow = new QuotaHistoryWindow(snapshot) { Topmost = Topmost };
+            historyWindow.Closed += delegate { historyWindow = null; };
+            historyWindow.Show();
+        }
+
+        private void UpdateHistory(UsageSnapshot reading)
+        {
+            bool available = reading != null && reading.ProfileId != null &&
+                reading.ProfileId.StartsWith("chatgpt-", StringComparison.Ordinal);
+            HistoryButton.IsEnabled = available;
+            if (historyWindow != null && (!available || historyWindow.ProfileId != reading.ProfileId))
+                historyWindow.Close();
+            if (!available) return;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { new AccountProfileService().History(reading, HistoryAction.Record); }
+                catch (Exception) { } // Optional history must not interrupt live readings.
+                if (Dispatcher.HasShutdownStarted) return;
+                try
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        if (!exiting && historyWindow != null && snapshot == reading)
+                            historyWindow.Refresh(reading);
+                    }));
+                }
+                catch (InvalidOperationException) { } // Dispatcher stopped during shutdown.
+            });
+        }
+
         private void ShowAbout()
         {
             if (exiting) return;
@@ -308,6 +354,7 @@ namespace CodexUsageMonitor
             CancelPendingDrag();
             countdownTimer.Stop();
             if (aboutWindow != null) aboutWindow.Close();
+            if (historyWindow != null) historyWindow.Close();
             collapseTimer.Stop();
             expandTimer.Stop();
             ChatView.Dispose();
@@ -488,8 +535,16 @@ namespace CodexUsageMonitor
                 if (AccountsView.IsVisible) AccountsView.RefreshAccounts();
             }
             snapshot = latest.Snapshot;
+            UpdateHistory(snapshot);
             AccountsView.SetCurrentQuota(snapshot);
-            if (settings.QuotaAlertsEnabled != false && quotaAlerts.Observe(snapshot) != 0)
+            int threshold = quotaAlerts.Observe(snapshot);
+            if (settings.QuotaRecoveryEnabled != false && quotaAlerts.Recovered)
+            {
+                trayIcon.ShowBalloonTip(6000, BuildInfo.ProductName,
+                    "当前账号额度已恢复，最低剩余 " + snapshot.MostConstrainedWindow.RemainingPercent + "%。",
+                    Forms.ToolTipIcon.Info);
+            }
+            else if (settings.QuotaAlertsEnabled != false && threshold != 0)
             {
                 RateWindow window = snapshot.MostConstrainedWindow;
                 string reset = window.ResetsAt.HasValue

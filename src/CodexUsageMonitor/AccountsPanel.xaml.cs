@@ -63,18 +63,9 @@ namespace CodexUsageMonitor
         {
             CurrentQuota.Text = active == null ? "" : active.Kind == "API key" ? "无订阅额度" :
                 liveQuota != null && liveQuota.ProfileId == active.Id ?
-                (connection != null && connection.IsStale ? "上次读数 · " : "") + QuotaText(liveQuota) :
+                (connection != null && connection.IsStale ? "上次读数 · " : "") + liveQuota.ComparisonText() :
                 connection != null && connection.ProfileId == active.Id && !connection.IsConnected ?
                     connection.Message : "正在读取额度…";
-        }
-
-        private static string QuotaText(UsageSnapshot quota)
-        {
-            RateWindow window = quota.MostConstrainedWindow;
-            string value = window == null ? (quota.UnlimitedCredits == true ? "无限" : "暂无窗口") :
-                "剩余 " + window.RemainingPercent + "%" + (window.ResetsAt.HasValue ?
-                    " · " + window.ResetsAt.Value.ToLocalTime().ToString("MM-dd HH:mm") + " 重置" : "");
-            return value + " · " + quota.FetchedAt.ToLocalTime().ToString("HH:mm") + " 读取";
         }
 
         private void Quota_Click(object sender, RoutedEventArgs args)
@@ -88,7 +79,7 @@ namespace CodexUsageMonitor
                 {
                     token.ThrowIfCancellationRequested();
                     string result;
-                    try { result = QuotaText(Profiles.ReadSavedQuota(id, token)); }
+                    try { result = Profiles.ReadSavedQuota(id, token).ComparisonText(); }
                     catch (Exception ex)
                     {
                         token.ThrowIfCancellationRequested();
@@ -142,7 +133,7 @@ namespace CodexUsageMonitor
         {
             string id = editing.Id;
             if (MessageBox.Show("移除 " + editing.Name + "（" + editing.ShortId +
-                "）的本机登录存档、备份、备注和宠物偏好？\n再次添加需要重新登录。Codex 会话和宠物文件会保留。",
+                "）的本机登录存档、备份、备注、额度趋势和宠物偏好？\n再次添加需要重新登录。Codex 会话和宠物文件会保留。",
                 BuildInfo.ProductName, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             CloseEditor();
             readings.Remove(id);
@@ -185,7 +176,7 @@ namespace CodexUsageMonitor
         private void Switch_Click(object sender, RoutedEventArgs args)
         {
             AccountRow row = (AccountRow)((Button)sender).DataContext;
-            SwitchTo(row.Id, "正在切换至 " + row.Name + "…");
+            SwitchTo(row.Id, "正在核对目标额度并切换至 " + row.Name + "…");
         }
 
         private void Restart_Click(object sender, RoutedEventArgs args)

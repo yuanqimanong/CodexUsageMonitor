@@ -21,19 +21,20 @@ namespace CodexUsageMonitor
         {
             if (!restart) checkClients();
             ValidateSwitchTarget(id);
-            if (restart)
+            if (restart) RequireIdle(new LocalSessionReader(home).Read());
+            var target = ListAccounts().FirstOrDefault(item => item.Id == id);
+            if (target == null || (restart && (target.IsActive || target.ProfileUnavailable)))
+                throw new InvalidOperationException("请核对目标账号。恢复备份请先退出 Codex 并用普通切换。");
+            if (!target.IsActive && !target.ProfileUnavailable && target.Kind == "ChatGPT")
             {
-                RequireIdle(new LocalSessionReader(home).Read());
-                var target = ListAccounts().FirstOrDefault(item => item.Id == id);
-                if (target == null || target.IsActive || target.ProfileUnavailable)
-                    throw new InvalidOperationException("请核对目标账号。恢复备份请先退出 Codex 并用普通切换。");
-                if (target.Kind == "ChatGPT")
+                try { ReadSavedQuota(id, CancellationToken.None); }
+                catch (Exception error)
                 {
-                    try { ReadSavedQuota(id, CancellationToken.None); }
-                    catch (Exception)
-                    {
-                        throw new InvalidOperationException("无法验证目标账号额度，未关闭 Codex。请刷新额度并核对登录状态。");
-                    }
+                    bool invalid;
+                    UsageMonitorService.BuildFriendlyError(error, out invalid);
+                    throw new InvalidOperationException(invalid
+                        ? "目标登录已失效，未切换账号。请用“登录新账号”重新登录该账号。"
+                        : "无法验证目标账号额度，未切换账号。请检查网络、刷新额度后重试。");
                 }
             }
 

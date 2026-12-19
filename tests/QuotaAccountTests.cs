@@ -29,6 +29,7 @@ namespace CodexUsageMonitor
                 CheckSavedQuota(home);
                 CheckSwitchProtection(home);
                 CheckAlerts();
+                CheckHistory(home);
                 Run(home);
                 Console.WriteLine("PASS response ownership, mismatch backoff, missing owner, personal/no-window quota, malformed responses, late replies, final reply before EOF, offline cache, revoked login, recovery, profile switch, API key, keyring and logout");
                 return 0;
@@ -131,6 +132,13 @@ namespace CodexUsageMonitor
                 if (reading.ProfileId != id || reading.MostConstrainedWindow.RemainingPercent != 72 ||
                     File.ReadAllText(path) != original || Directory.GetDirectories(vault, "login-*", SearchOption.AllDirectories).Length != 0)
                     throw new Exception("Lost rotated login, changed active credentials or retained temporary login");
+                Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", "revoked");
+                bool blocked = false;
+                try { accounts.SwitchChecked(id, false); }
+                catch (InvalidOperationException ex) { blocked = ex.Message.Contains("登录已失效"); }
+                if (!blocked || File.ReadAllText(path) != original)
+                    throw new Exception("Revoked target replaced the live credential");
+                Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", null);
                 string report = accounts.SwitchChecked(id, false);
                 if (!report.Contains("登录已核对") || !report.Contains("沙箱配置未变") ||
                     !report.Contains("回显通过") || !report.Contains("宠物已核对") || !report.Contains("额度已读取"))
@@ -188,6 +196,92 @@ namespace CodexUsageMonitor
             window.ResetsAt = window.ResetsAt.Value.AddHours(5);
             if (read(9) != 10) throw new Exception("New cycle alert suppressed");
             Console.WriteLine("PASS 20/10/5 alerts, skipped thresholds, reconnect, distinct accounts and new window");
+
+            read(0);
+            snapshot.ProfileId = "b";
+            read(55);
+            if (alerts.Recovered) throw new Exception("Other account generated a recovery");
+            snapshot.ProfileId = "a";
+            var week = new RateWindow { WindowDurationMinutes = 10080, RemainingPercent = 0 };
+            snapshot.Windows.Add(week);
+            read(80);
+            if (alerts.Recovered) throw new Exception("Recovery despite a blocked weekly window");
+            alerts.Observe(null);
+            week.RemainingPercent = 20;
+            read(80);
+            if (!alerts.Recovered) throw new Exception("Missing actual recovery");
+            read(81);
+            if (alerts.Recovered) throw new Exception("Duplicate recovery");
+            Console.WriteLine("PASS recovery is scoped to an exhausted account and all confirmed windows");
+        }
+
+        private static void CheckHistory(string home)
+        {
+            var vault = Path.Combine(home, "history-test");
+            var service = new AccountProfileService(home, vault, delegate { }, null);
+            SetLogin(home, "A");
+            service.SaveCurrent();
+            string id = AccountProfileService.GetActiveIdentity();
+            DateTimeOffset start = new DateTimeOffset(DateTime.Today.AddHours(9));
+            var sample = new UsageSnapshot { ProfileId = id, FetchedAt = start };
+            var shortLimit = new RateWindow { WindowDurationMinutes = 300, RemainingPercent = 87, ResetsAt = start.AddHours(3) };
+            var weekly = new RateWindow { WindowDurationMinutes = 10080, RemainingPercent = 34, ResetsAt = start.AddDays(5) };
+            sample.Windows.Add(weekly);
+            sample.Windows.Add(shortLimit);
+            string comparison = sample.ComparisonText();
+            if (!comparison.Contains("5h 87%") || !comparison.Contains("周 34%") ||
+                !comparison.Contains(weekly.ResetsAt.Value.ToString("MM-dd HH:mm")) ||
+                !comparison.Contains(shortLimit.ResetsAt.Value.ToString("MM-dd HH:mm")))
+                throw new Exception("Window comparison is ambiguous");
+            var mixed = new UsageSnapshot { ProfileId = id, FetchedAt = start };
+            mixed.Windows.Add(weekly);
+            mixed.Windows.Add(new RateWindow { Kind = RateWindowKind.SpendingLimit, RemainingPercent = 74,
+                ResetsAt = start.AddDays(2) });
+            if (mixed.ComparisonText().Contains("5h") || !mixed.ComparisonText().Contains("个人 74%") ||
+                !mixed.ComparisonText().Contains("周 34%")) throw new Exception("Missing-window comparison failed");
+            var mixedDays = new List<QuotaDay>();
+            QuotaDay.Observe(mixedDays, mixed);
+            mixed.FetchedAt = start.AddMinutes(5);
+            mixed.PersonalLimit.RemainingPercent = 70;
+            QuotaDay.Observe(mixedDays, mixed);
+            if (mixedDays[0].Personal.Observed != 4 || mixedDays[0].Short.Remaining.HasValue)
+                throw new Exception("Personal usage mixed with 5h window");
+            if (service.History(sample, HistoryAction.Record) != null || Directory.GetFiles(vault, "*.history", SearchOption.AllDirectories).Length != 0)
+                throw new Exception("History enabled without opt-in");
+            service.History(sample, HistoryAction.Enable);
+            shortLimit.RemainingPercent = 81;
+            weekly.RemainingPercent = 32;
+            sample.FetchedAt = start.AddMinutes(10);
+            var days = service.History(sample, HistoryAction.Record);
+            if (days.Count != 1 || days[0].Short.Observed != 6 || days[0].Week.Observed != 2)
+                throw new Exception("Wrong observed quota deltas");
+            sample.FetchedAt = start.AddHours(4);
+            shortLimit.ResetsAt = start.AddHours(8);
+            shortLimit.RemainingPercent = 70;
+            days = service.History(sample, HistoryAction.Record);
+            if (days[0].Short.Observed != 6) throw new Exception("Reset counted as consumption");
+            sample.FetchedAt = start.AddMinutes(20);
+            days = service.History(sample, HistoryAction.Record);
+            if (days[0].At != start.AddHours(4).UtcTicks) throw new Exception("Late sample overwrote history");
+            string file = Directory.GetFiles(vault, "*.history", SearchOption.AllDirectories)[0];
+            if (File.ReadAllText(file).Contains("Remaining")) throw new Exception("Plaintext history");
+            SetLogin(home, "B");
+            sample.ProfileId = AccountProfileService.GetActiveIdentity();
+            if (service.History(sample, HistoryAction.Read) != null) throw new Exception("History mixed accounts");
+            service.History(sample, HistoryAction.Enable);
+            service.History(sample, HistoryAction.Clear);
+            if (service.History(sample, HistoryAction.Record) != null) throw new Exception("History recreated after clear");
+            service.RemoveSaved(id);
+            if (File.Exists(file)) throw new Exception("Removed account retained history");
+            for (int n = 1; n <= 10; n++)
+            {
+                sample.FetchedAt = start.AddDays(n);
+                shortLimit.ResetsAt = sample.FetchedAt.AddHours(2);
+                QuotaDay.Observe(days, sample);
+            }
+            if (days.Count != 7 || days[0].Date != QuotaDay.DayKey(start.AddDays(4).LocalDateTime) ||
+                days[6].Short.Observed.HasValue) throw new Exception("Seven-day retention or midnight reset failed");
+            Console.WriteLine("PASS comparison, seven local dates, protected opt-in history, resets, late replies, clearing and removal");
         }
 
         private static void Run(string home)
@@ -327,7 +421,17 @@ namespace CodexUsageMonitor
                     access_token = token, refresh_token = renewed ? "fixture-renewed" : "fixture-refresh", account_id = account } });
             string temporary = path + ".new";
             File.WriteAllText(temporary, contents);
-            if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
+            if (!File.Exists(path)) { File.Move(temporary, path); return; }
+            // A live Windows reader may briefly prevent ReplaceFile in the fixture too.
+            for (int attempt = 0; ; attempt++)
+            {
+                try { File.Replace(temporary, path, null); return; }
+                catch (IOException error)
+                {
+                    if (attempt >= 7 || !AccountProfileService.IsRetryableReplaceError(error)) throw;
+                    Thread.Sleep(30 * (attempt + 1));
+                }
+            }
         }
 
         private static void WaitFor(Func<bool> predicate, string description)

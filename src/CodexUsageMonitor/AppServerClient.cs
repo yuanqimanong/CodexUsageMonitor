@@ -202,6 +202,8 @@ namespace CodexUsageMonitor
             return Call("account/rateLimits/read", null, timeout);
         }
 
+        public const string SandboxProbePassed = "沙箱就绪，回显通过";
+
         // Only ask the official Windows sandbox to echo a fixed marker. Never
         // provision it, modify its permissions, or retry with a weaker policy.
         public string ProbeWindowsSandbox()
@@ -228,7 +230,7 @@ namespace CodexUsageMonitor
                 }, TimeSpan.FromSeconds(10));
                 if (JsonValue.GetInt32(reply, "exitCode") == 0 &&
                     (JsonValue.GetString(reply, "stdout") ?? "").Trim() == marker)
-                    return "沙箱就绪，回显通过";
+                    return SandboxProbePassed;
             }
             catch (Exception) { } // Do not display RPC errors containing local paths.
             return "沙箱就绪，但只读回显失败，请在 Codex 检查 Windows 设置";

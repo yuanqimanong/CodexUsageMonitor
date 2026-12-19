@@ -108,6 +108,14 @@
     <Compile Include="AccountProfileService.Management.cs" />
     <Compile Include="AccountProfileService.Quota.cs" />
     <Compile Include="AccountSwitchChecks.cs" />
+    <Compile Include="QuotaHistory.cs" />
+    <Page Include="QuotaHistoryWindow.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
+    <Compile Include="QuotaHistoryWindow.xaml.cs">
+      <DependentUpon>QuotaHistoryWindow.xaml</DependentUpon>
+    </Compile>
     <Compile Include="CodexDesktopRestart.cs" />
     <Compile Include="ReleaseUpdater.cs" />
     <Compile Include="AboutWindow.xaml.cs">
