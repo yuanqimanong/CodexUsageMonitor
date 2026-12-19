@@ -316,6 +316,8 @@ namespace CodexUsageMonitor
 
             if (normalized.Contains("401") ||
                 normalized.Contains("unauthorized") ||
+                normalized.Contains("authentication required") ||
+                normalized.Contains("not logged in") ||
                 normalized.Contains("sign in") ||
                 normalized.Contains("登录"))
             {

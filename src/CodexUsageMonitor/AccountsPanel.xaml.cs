@@ -158,7 +158,8 @@ namespace CodexUsageMonitor
         {
             AccountProfileInfo current = accounts.FirstOrDefault(account => account.IsActive);
             hasCurrent = current != null;
-            CurrentName.Text = hasCurrent ? AccountName(current) : "尚未登录";
+            CurrentName.Text = hasCurrent ? AccountName(current) :
+                Profiles.LiveLoginDamaged ? "登录文件异常，切换前将加密备份" : "尚未登录";
             CurrentDetail.Text = hasCurrent ? Describe(current) +
                 (current.ProfileUnavailable ? " · 存档不可用" : "") : "";
             CurrentDetail.Visibility = hasCurrent ? Visibility.Visible : Visibility.Collapsed;

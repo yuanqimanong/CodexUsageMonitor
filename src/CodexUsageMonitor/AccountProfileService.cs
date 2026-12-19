@@ -75,10 +75,14 @@ namespace CodexUsageMonitor
             return current == null ? string.Empty : current.Info.Id;
         }
 
+        public bool LiveLoginDamaged { get; private set; }
+
         public IList<AccountProfileInfo> ListAccounts()
         {
             CheckFileStore();
-            Credential current = ReadLive(AuthPath, includeActiveEmail: true);
+            byte[] raw;
+            Credential current = InspectLive(out raw, true);
+            LiveLoginDamaged = raw != null && current == null;
             CheckPath(vault);
             Dictionary<string, AccountProfileInfo> result = new Dictionary<string, AccountProfileInfo>();
             if (Directory.Exists(vault))
@@ -197,7 +201,14 @@ namespace CodexUsageMonitor
                         throw new InvalidOperationException("此账号存档无法读取，请重新登录该账号，或从当前登录修复存档。");
                     StoreCredential(path, target);
                 }
-                Credential current = ReadLive(AuthPath);
+                byte[] expected;
+                Credential current = InspectLive(out expected);
+                if (expected != null && current == null)
+                {
+                    string recovery = Path.Combine(vault, "damaged-" + Guid.NewGuid().ToString("N") + ".dpapi");
+                    CheckPath(recovery);
+                    WriteAtomic(recovery, ProtectedData.Protect(expected, null, DataProtectionScope.CurrentUser), false, null);
+                }
                 FinishPendingPetSwitch(current);
                 if (current != null)
                 {
@@ -210,15 +221,14 @@ namespace CodexUsageMonitor
                 }
                 CheckPath(home);
                 Directory.CreateDirectory(home);
-                byte[] expected = current == null ? null : current.Bytes;
                 if (current == null || current.Info.Id != target.Info.Id)
                     PreparePetSwitch(current, target);
                 WriteAtomic(AuthPath, target.Bytes, expected != null, delegate
                 {
                     checkClients();
-                    Credential latest = ReadLive(AuthPath);
+                    byte[] latest = ReadLiveBytes(AuthPath);
                     if (latest == null ? expected != null :
-                        expected == null || !latest.Bytes.SequenceEqual(expected))
+                        expected == null || !latest.SequenceEqual(expected))
                         throw new InvalidOperationException("Codex 登录已在外部更新，请刷新后再切换。");
                 });
                 FinishPendingPetSwitch(target);
@@ -467,17 +477,33 @@ namespace CodexUsageMonitor
 
         private static Credential ReadLive(string path, bool includeActiveEmail = false)
         {
+            byte[] raw = ReadLiveBytes(path);
+            return raw == null ? null : Parse(raw, includeActiveEmail);
+        }
+
+        // Only content errors are recoverable. Path, size and sharing checks must
+        // succeed before offering to replace even a zero-length credential.
+        private Credential InspectLive(out byte[] raw, bool includeActiveEmail = false)
+        {
+            raw = ReadLiveBytes(AuthPath);
+            if (raw == null) return null;
+            try { return Parse(raw, includeActiveEmail); }
+            catch (InvalidOperationException) { return null; }
+        }
+
+        private static byte[] ReadLiveBytes(string path)
+        {
             CheckPath(path);
-            try { return Parse(ReadBytes(path), includeActiveEmail); }
+            try { return ReadBytes(path, allowEmpty: true); }
             catch (FileNotFoundException) { return null; }
             catch (DirectoryNotFoundException) { return null; }
         }
 
-        private static byte[] ReadBytes(string path, int maxBytes = MaxAuthBytes)
+        private static byte[] ReadBytes(string path, int maxBytes = MaxAuthBytes, bool allowEmpty = false)
         {
             using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
             {
-                if (file.Length == 0 || file.Length > maxBytes)
+                if ((!allowEmpty && file.Length == 0) || file.Length > maxBytes)
                     throw new InvalidOperationException("登录文件大小异常。");
                 byte[] bytes = new byte[(int)file.Length];
                 int offset = 0;
@@ -570,7 +596,8 @@ namespace CodexUsageMonitor
             {
                 // This credential just came from a successful independent official login.
                 // Record exactly which active session it superseded, including on first save.
-                Credential live = ReadLive(AuthPath);
+                byte[] ignored;
+                Credential live = InspectLive(out ignored);
                 if (live != null && live.Info.Id == id && !live.Bytes.SequenceEqual(current.Bytes))
                     displaced = live;
             }

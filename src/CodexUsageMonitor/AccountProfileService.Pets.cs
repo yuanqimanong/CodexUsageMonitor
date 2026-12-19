@@ -17,6 +17,16 @@ namespace CodexUsageMonitor
             return path;
         }
 
+        private string AppliedPetPath
+        {
+            get
+            {
+                string path = Path.Combine(vault, "applied-pet.json");
+                CheckPath(path);
+                return path;
+            }
+        }
+
         private string PendingPetPath
         {
             get
@@ -95,7 +105,11 @@ namespace CodexUsageMonitor
                 }
             }
 
-            if (outgoing != null)
+            // An external login can change auth.json without touching the shared
+            // desktop selection. Do not attribute the previous owner's pet to it.
+            var applied = ReadPetRecord(AppliedPetPath, "owner", "selection");
+            if (outgoing != null && (applied == null || applied["owner"] == outgoing.Info.Id ||
+                applied["selection"] != selected))
             {
                 string path = PetPreferencePath(outgoing.Info.Id);
                 bool firstSnapshot = !File.Exists(path);
@@ -124,7 +138,6 @@ namespace CodexUsageMonitor
                 {
                     { "selection", desired }, { "observed", observed }
                 });
-            if (selected == desired) return;
             WritePetRecord(PendingPetPath, new Dictionary<string, string>
             {
                 { "target", incoming.Info.Id }, { "before", selected }, { "after", desired }
@@ -154,6 +167,7 @@ namespace CodexUsageMonitor
                     if (live == null || live.Info.Id != target)
                         throw new InvalidOperationException("当前登录已在外部更换。");
                     CheckPath(Path.Combine(home, "config.toml"));
+                    if (before != after)
                     using (var client = new AppServerClient())
                     {
                         client.Start(home);
@@ -162,6 +176,10 @@ namespace CodexUsageMonitor
                         if (config.Selection == before && config.Selection != after)
                             client.WriteDesktopPetSelection(config, after);
                     }
+                    WritePetRecord(AppliedPetPath, new Dictionary<string, string>
+                    {
+                        { "owner", target }, { "selection", after }
+                    });
                 }
                 catch (Exception ex)
                 {

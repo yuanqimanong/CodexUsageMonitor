@@ -31,8 +31,15 @@ internal static class WindowInteractionTests
             Directory.CreateDirectory(fixture);
             Environment.SetEnvironmentVariable("CODEX_HOME", fixture);
             Environment.SetEnvironmentVariable("CODEX_USAGE_MONITOR_CODEX_EXE", Assembly.GetExecutingAssembly().Location);
-            App app = new App();
-            app.InitializeComponent();
+            // Load production DPI switches and styles without running OnStartup,
+            // which would signal an installed monitor or launch a second window.
+            System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(App).TypeHandle);
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            foreach (string resource in new[] { "Themes/Cyberpunk", "ApplicationResources" })
+                app.Resources.MergedDictionaries.Add(new ResourceDictionary
+                {
+                    Source = new Uri("/CodexUsageMonitor;component/" + resource + ".xaml", UriKind.Relative)
+                });
             window = new MainWindow();
             ((ChatPanel)window.FindName("ChatView")).Configure(fixture);
             // Keep persistence inside the test output, including cleanup on failure.
