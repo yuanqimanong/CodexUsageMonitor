@@ -6,8 +6,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = $PSScriptRoot
-$assetRoot = Join-Path $projectRoot 'Assets'
-$iconGenerator = Join-Path $assetRoot 'Generate-Icon.ps1'
 $project = Join-Path $projectRoot 'CodexUsageMonitor.csproj'
 
 function Resolve-MSBuild {
@@ -56,8 +54,8 @@ then run this script again.
 
 $msbuild = Resolve-MSBuild
 
-New-Item -ItemType Directory -Force -Path $assetRoot | Out-Null
-& $iconGenerator
+# Regenerate the checked-in icon only when the artwork changes. Windows PNG
+# encoders can produce different streams from exactly the same pixels.
 
 & $msbuild $project /t:Restore /p:Configuration=$Configuration /p:Platform=x64 /nologo /verbosity:minimal | Out-Host
 if ($LASTEXITCODE -ne 0) {
@@ -85,9 +83,24 @@ if (-not $referenceRoot) {
     throw 'The restored .NET Framework 4.0 reference assemblies could not be located.'
 }
 
+$compilerPackage = $assets.libraries.PSObject.Properties |
+    Where-Object { $_.Name -like 'Microsoft.Net.Compilers.Toolset/*' } |
+    Select-Object -First 1
+$compilerRoot = $null
+foreach ($packageFolder in $assets.packageFolders.PSObject.Properties.Name) {
+    $candidate = Join-Path (Join-Path $packageFolder $compilerPackage.Value.path) 'tasks\net472'
+    if (Test-Path -LiteralPath (Join-Path $candidate 'csc.exe') -PathType Leaf) {
+        $compilerRoot = $candidate
+        break
+    }
+}
+if (-not $compilerRoot) { throw 'Pinned C# compiler not found.' }
+Write-Host "Compiler $($compilerPackage.Name)"
 # WPF temporary projects do not inherit the main project's generated NuGet imports.
 # A global property gives them the same reference assemblies on clean build agents.
-& $msbuild $project /t:Rebuild /p:Configuration=$Configuration /p:Platform=x64 "/p:TargetFrameworkRootPath=$referenceRoot" /nologo /verbosity:minimal | Out-Host
+& $msbuild $project /t:Rebuild /p:Configuration=$Configuration /p:Platform=x64 `
+    "/p:TargetFrameworkRootPath=$referenceRoot" "/p:CscToolPath=$compilerRoot" /p:CscToolExe=csc.exe `
+    /nologo /verbosity:minimal | Out-Host
 if ($LASTEXITCODE -ne 0) {
     throw "MSBuild failed with exit code $LASTEXITCODE."
 }

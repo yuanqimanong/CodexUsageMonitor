@@ -18,6 +18,15 @@ jobs:
       - uses: microsoft/setup-msbuild@v2
       - name: Build the x64 application and verify release archives
         run: .\scripts\Build-ReleaseArtifacts.ps1 -OutputDirectory $env:RUNNER_TEMP
+      - name: Verify identical EXEs across clean build directories
+        run: .\scripts\Test-ReproducibleBuild.ps1
+      - name: Preserve the reviewed executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: reviewed-exe
+          path: src/CodexUsageMonitor/bin/x64/Release/CodexUsageMonitor.exe
+          if-no-files-found: error
+          retention-days: 7
       - name: Account switching and pet recovery
         run: .\scripts\Test-AccountProfiles.ps1
       - name: Account quota and app-server replies

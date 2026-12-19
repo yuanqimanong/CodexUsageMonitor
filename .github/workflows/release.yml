@@ -40,6 +40,10 @@ jobs:
           "plugin_zip=$(Join-Path $artifactRoot 'codex-usage-monitor-plugin.zip')" |
               Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
+      - name: Verify reproducible EXE before publishing
+        shell: powershell
+        run: .\scripts\Test-ReproducibleBuild.ps1
+
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:

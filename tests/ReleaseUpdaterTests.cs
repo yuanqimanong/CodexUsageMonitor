@@ -65,7 +65,11 @@ namespace CodexUsageMonitor
                 using (var sha = SHA256.Create()) hash = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "");
                 Version current = new Version(BuildInfo.Version);
                 var release = ReleaseUpdater.Parse(Metadata("v2.2.0", hash), current);
-                if (release.Version != new Version("2.2.0") || ReleaseUpdater.Parse(Metadata("v1.0.0", hash), current) != null ||
+                var same = ReleaseUpdater.Parse(Metadata("v1.0.0", hash), current);
+                if (!same.Matches(bytes) || same.Matches(original) || same.Matches(new byte[0]))
+                    throw new Exception("Same-version file comparison failed.");
+                Reject(() => same.Replace(path, bytes, delegate { }));
+                if (release.Version != new Version("2.2.0") ||
                     ReleaseUpdater.Parse(Metadata("v0.9.1", hash), current) != null) throw new Exception("Version ordering");
                 Reject(() => ReleaseUpdater.Parse(Metadata("v2.3.0-preview", hash), current));
                 Reject(() => ReleaseUpdater.Parse(Metadata("v2.3.0", ""), current));

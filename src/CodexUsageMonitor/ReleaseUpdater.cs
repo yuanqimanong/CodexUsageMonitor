@@ -20,11 +20,19 @@ namespace CodexUsageMonitor
         private const string SignalPrefix = @"Local\CodexUsageMonitor-Update-";
         private const int MaxBinary = 32 * 1024 * 1024;
         public Version Version { get; private set; }
+        public bool? MatchesPublishedFile { get; private set; }
         private string digest;
 
         public static ReleaseUpdater Check()
         {
-            return Parse(Encoding.UTF8.GetString(Fetch(Latest, 1024 * 1024)), new Version(BuildInfo.Version));
+            var current = new Version(BuildInfo.Version);
+            var release = Parse(Encoding.UTF8.GetString(Fetch(Latest, 1024 * 1024)), current);
+            if (release != null && release.Version == current)
+            {
+                release.VerifyManifest();
+                release.MatchesPublishedFile = release.Matches(File.ReadAllBytes(Assembly.GetExecutingAssembly().Location));
+            }
+            return release;
         }
 
         internal static ReleaseUpdater Parse(string json, Version current)
@@ -36,7 +44,7 @@ namespace CodexUsageMonitor
                 !Regex.IsMatch(tag, @"\Av[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z") ||
                 !System.Version.TryParse(tag.Substring(1), out version) || tag != "v" + version)
                 throw new InvalidDataException("Invalid release metadata.");
-            if (version <= current) return null;
+            if (version < current) return null;
             var files = JsonValue.Get(release, "assets") as object[];
             if (files == null) throw new InvalidDataException();
             var executable = files.Select(JsonValue.AsObject).Single(x => JsonValue.GetString(x, "name") == FileName);
@@ -45,14 +53,19 @@ namespace CodexUsageMonitor
             return new ReleaseUpdater { Version = version, digest = hash.Substring(7) };
         }
 
-        public byte[] Download()
+        private string VerifyManifest()
         {
             // Construct both URLs locally. Never treat release text or an asset
             // name supplied by a server as an executable path or command.
             string root = "https://github.com/" + Repository + "/releases/download/v" + Version + "/";
             string manifest = Encoding.UTF8.GetString(Fetch(root + "SHA256SUMS.txt", 16384));
             CheckManifest(manifest);
-            byte[] bytes = Fetch(root + FileName, MaxBinary);
+            return root;
+        }
+
+        public byte[] Download()
+        {
+            byte[] bytes = Fetch(VerifyManifest() + FileName, MaxBinary);
             VerifyHash(bytes);
             return bytes;
         }
@@ -65,13 +78,17 @@ namespace CodexUsageMonitor
                 throw new InvalidDataException("Release checksums disagree.");
         }
 
-        private void VerifyHash(byte[] bytes)
+        internal bool Matches(byte[] bytes)
         {
             using (var sha = SHA256.Create())
-                if (bytes.Length == 0 || bytes.Length > MaxBinary ||
-                    !string.Equals(BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", ""), digest,
-                        StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Invalid executable digest.");
+                return bytes.Length > 0 && bytes.Length <= MaxBinary &&
+                    string.Equals(BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", ""), digest,
+                        StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void VerifyHash(byte[] bytes)
+        {
+            if (!Matches(bytes)) throw new InvalidDataException("Invalid executable digest.");
         }
 
         internal static bool Allowed(Uri url)
