@@ -119,6 +119,14 @@ namespace CodexUsageMonitor
                 service.Refresh();
                 WaitFor(delegate { lock (gate) return remaining == 87 && status.IsConnected; }, "A recovers after authentication error");
 
+                File.WriteAllText(mode, "auth-required");
+                service.Refresh();
+                WaitFor(delegate { lock (gate) return status.Message.Contains("登录") && !status.IsStale && remaining == null; },
+                    "current CLI authentication-required response clears stale quota");
+                File.Delete(mode);
+                service.Refresh();
+                WaitFor(delegate { lock (gate) return remaining == 87 && status.IsConnected; }, "A recovers after login");
+
                 File.WriteAllText(mode, "wrong-owner");
                 service.Refresh();
                 WaitFor(delegate { lock (gate) return mismatches.Count >= 2; }, "rejected owner on two consecutive connections");
@@ -280,11 +288,18 @@ namespace CodexUsageMonitor
                             used = 97;
                         }
                         if (account == null || (account == "B" && File.Exists(Path.Combine(home, "offline"))))
-                            Console.WriteLine(Json.Serialize(new { id = id, error = new { message = account == null ? "401" : "offline" } }));
+                            Console.WriteLine(Json.Serialize(new { id = id, error = new { message = account == null ?
+                                "codex account authentication required to read rate limits" : "offline" } }));
                         else
                         {
                             string modePath = Path.Combine(home, "response-mode");
                             string mode = File.Exists(modePath) ? File.ReadAllText(modePath) : null;
+                            if (mode == "auth-required")
+                            {
+                                Console.WriteLine(Json.Serialize(new { id = id, error = new { code = -32600,
+                                    message = "codex account authentication required to read rate limits" } }));
+                                continue;
+                            }
                             if (mode == "revoked" || mode == "offline")
                             {
                                 Console.WriteLine(Json.Serialize(new { id = id, error = new {

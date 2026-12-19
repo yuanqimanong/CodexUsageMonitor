@@ -66,6 +66,7 @@ namespace CodexUsageMonitor
                 Test(root);
                 TestFileSecurity(root);
                 TestRotationAndRecovery(root);
+                TestDamagedLiveFile(root);
                 TestReplaceContention(root);
                 DesktopPetHistoryTests.Run(root);
                 TestPetSelection(root);
@@ -392,6 +393,44 @@ namespace CodexUsageMonitor
             Check(File.ReadAllText(auth) == b, "official re-login did not restore the selected account");
         }
 
+        private static void TestDamagedLiveFile(string root)
+        {
+            string home = Directory.CreateDirectory(Path.Combine(root, "damaged-live")).FullName;
+            string auth = Path.Combine(home, "auth.json");
+            string vault = Path.Combine(root, "recover-profiles");
+            string a = OAuth("a", "work", "original", null);
+            string b = OAuth("b", "work", "new-login", null);
+            File.WriteAllText(auth, a, Utf8);
+            var service = new AccountProfileService(home, vault, delegate { },
+                (isolated, cancellation) => File.WriteAllText(Path.Combine(isolated, "auth.json"), b, Utf8));
+            service.SaveCurrent();
+            string id = service.ListAccounts().Single().Id;
+            byte[] damaged = Utf8.GetBytes("{\"partial\":\"fake-secret");
+            File.WriteAllBytes(auth, damaged);
+            Reject(service.SaveCurrent);
+            service.Login(CancellationToken.None);
+            Check(service.ListAccounts().Count == 2 && service.LiveLoginDamaged &&
+                File.ReadAllBytes(auth).SequenceEqual(damaged), "malformed login blocked isolated login or listing");
+            service.Switch(id);
+            string recovery = Directory.GetFiles(vault, "damaged-*.dpapi", SearchOption.AllDirectories).Single();
+            Check(File.ReadAllText(auth) == a && ProtectedData.Unprotect(File.ReadAllBytes(recovery), null,
+                DataProtectionScope.CurrentUser).SequenceEqual(damaged), "damaged login was not backed up before recovery");
+            File.WriteAllBytes(auth, new byte[0]);
+            int attempts = 0;
+            var raced = new AccountProfileService(home, vault, delegate
+            {
+                if (++attempts == 2) File.WriteAllText(auth, b, Utf8);
+            }, null);
+            Reject(delegate { raced.Switch(id); });
+            Check(File.ReadAllText(auth) == b, "recovery replaced a concurrent login");
+            using (File.Open(auth, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                try { service.Switch(id); throw new Exception("sharing failure interpreted as damage"); }
+                catch (IOException) { }
+            }
+            Console.WriteLine("PASS damaged live login, independent login, encrypted recovery and concurrent replacement");
+        }
+
         private static void TestReplaceContention(string root)
         {
             string home = Directory.CreateDirectory(Path.Combine(root, "file-sharing")).FullName;
@@ -487,6 +526,15 @@ namespace CodexUsageMonitor
             Check(File.ReadAllText(config) == PetConfig(primaryPet), "switch back did not restore the only pet selected by A");
             service.Switch(bId);
             Check(File.ReadAllText(config) == PetConfig(secondCollection[1]), "B's second pet did not survive a round trip");
+
+            service.Switch(aId);
+            File.WriteAllText(auth, b, Utf8);
+            service = new AccountProfileService(home, vault, delegate { }, null);
+            Check(service.ListAccounts().Single(x => x.IsActive).Id == bId, "external login not detected");
+            service.Switch(aId);
+            service.Switch(bId);
+            Check(File.ReadAllText(config) == PetConfig(secondCollection[1]), "external login stole A's selection for B");
+            Console.WriteLine("PASS external login preserves pet ownership across restart");
 
             File.WriteAllText(config, PetConfig("default"), Utf8);
             File.WriteAllText(rejectWrite, "injected", Utf8);

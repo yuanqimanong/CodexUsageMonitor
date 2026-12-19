@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1
+
+- Clear stale quota when the CLI requests authentication. Retain readings during temporary network failures.
+- Keep saved logins accessible if the live file is malformed. Encrypt its original bytes before switching and abort on concurrent changes.
+- Protect per-account pet selections after external sign-in and isolate window tests from a running monitor.
+
 ## 2.0.0
 
 - The Accounts tab saves and switches local Codex logins. It preserves renewed credentials and restores each account's desktop pet. The active account shows its full email address.
