@@ -5,7 +5,8 @@
 param(
     [string]$CodexExecutable = (Get-Command codex.exe -ErrorAction Stop).Source,
     [string]$ApplicationPath,
-    [string]$ConfiguredSandboxHome
+    [string]$ConfiguredSandboxHome,
+    [switch]$PreferMxc
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,6 +59,9 @@ function Read-OfficialSandboxConfig {
             if ($message.id -eq 2) {
                 if ($message.error) { throw ('config/read failed with code ' + $message.error.code) }
                 $config = $message.result.config
+                if ($PreferMxc -and $config.features.prefer_mxc -ne $true) {
+                    throw 'The official CLI did not retain the MXC preference.'
+                }
                 return (@($config.approval_policy, $config.sandbox_mode, $config.windows.sandbox) -join '/')
             }
         }
@@ -75,6 +79,7 @@ try {
     $env:CODEX_USAGE_MONITOR_CODEX_EXE = $cli
     $encoding = New-Object Text.UTF8Encoding($false)
     $policy = "cli_auth_credentials_store = 'file'`napproval_policy = 'on-request'`nsandbox_mode = 'read-only'`n[windows]`nsandbox = 'elevated'`n"
+    if ($PreferMxc) { $policy += "[features]`nprefer_mxc = true`n" }
     $configPath = Join-Path $homePath 'config.toml'
     [IO.File]::WriteAllText($configPath, $policy, $encoding)
     $configHash = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash
@@ -122,7 +127,8 @@ try {
     $before = Read-OfficialSandboxConfig
     if ($before -ne 'on-request/read-only/elevated') { throw 'Unexpected initial sandbox configuration.' }
     $health = $profiles.CheckHealth($null, $null)
-    if (!$health.Contains('read-only / elevated') -or !$health.Contains('API key') -or
+    $expectedMode = if ($PreferMxc) { 'read-only / .*MXC.*elevated' } else { 'read-only / elevated' }
+    if ($health -notmatch $expectedMode -or !$health.Contains('API key') -or
         (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash -ne $configHash) {
         throw 'The read-only health check could not identify the effective sandbox and credential kind.'
     }
@@ -180,6 +186,7 @@ try {
             throw 'Checked switch changed sandbox policy or active account.'
         }
         if ($report.Contains($success)) { Write-Output 'PASS sandbox echo in the isolated home' }
+        elseif ($PreferMxc) { throw 'No verified read-only echo in the switched home with MXC preferred.' }
         else { Write-Output 'NOTE isolated home has no verified sandbox echo' }
         # A synthetic home has no provisioned Windows secrets. Never copy them.
         # Optionally check the real provisioned sandbox separately after each switch.

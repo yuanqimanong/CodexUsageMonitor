@@ -141,7 +141,7 @@ namespace CodexUsageMonitor
                 Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", null);
                 string report = accounts.SwitchChecked(id, false);
                 if (!report.Contains("登录已核对") || !report.Contains("沙箱配置未变") ||
-                    !report.Contains("回显通过") || !report.Contains("宠物已核对") || !report.Contains("额度已读取"))
+                    !report.Contains("CLI 只读回显通过，桌面端未验证") || !report.Contains("宠物已核对") || !report.Contains("额度已读取"))
                     throw new Exception("Switch verification failed: " + report);
                 if (!File.ReadAllText(path).Contains("fixture-renewed")) throw new Exception("Switch lost renewed credential");
             }
@@ -151,6 +151,26 @@ namespace CodexUsageMonitor
 
         private static void CheckSwitchProtection(string home)
         {
+            var profiles = new AccountProfileService(home, Path.Combine(home, "overview"), delegate { }, null);
+            var features = new Dictionary<string, object>();
+            var windows = new Dictionary<string, object> { { "sandbox", "elevated" } };
+            var config = new Dictionary<string, object> {
+                { "windows", windows },
+                { "features", features }
+            };
+            string original = AccountProfileService.SandboxSettings(config);
+            features["prefer_mxc"] = true;
+            if (profiles.DescribeWindowsSandbox(config) != "优先 MXC，回退 elevated")
+                throw new Exception("Legacy marker check hid MXC preference.");
+            string preferred = AccountProfileService.SandboxSettings(config);
+            features["prefer_mxc"] = false;
+            string disabled = AccountProfileService.SandboxSettings(config);
+            if (original == preferred || preferred == disabled || original == disabled)
+                throw new Exception("Switch checks did not distinguish automatic, preferred and disabled MXC.");
+            windows["sandbox"] = "mxc";
+            if (profiles.DescribeWindowsSandbox(config) != "MXC")
+                throw new Exception("Explicit MXC configuration was not recognized.");
+
             var read = new SessionReadResult { Sessions = new List<RunningSession>() };
             AccountProfileService.RequireIdle(read);
             foreach (string state in new[] { "busy", "unreadable", "missing" })
@@ -173,6 +193,14 @@ namespace CodexUsageMonitor
                     if (!client.ProbeWindowsSandbox().Contains("需要更新")) throw new Exception("Readiness ignored.");
                     File.WriteAllText(probe, "wrong-marker");
                     if (!client.ProbeWindowsSandbox().Contains("回显失败")) throw new Exception("Invalid echo accepted.");
+                    foreach (string code in new[] { "3", "1920", "32" })
+                    {
+                        File.WriteAllText(probe, "error-" + code);
+                        string failure = client.ProbeWindowsSandbox();
+                        if (!failure.Contains("回显失败") || failure.Contains("private-fixture") ||
+                            (code == "32" ? failure.Contains("Windows 错误") : !failure.Contains("Windows 错误 " + code + "）")))
+                            throw new Exception("Incorrect or unsanitized sandbox error for " + code);
+                    }
                 }
                 finally { File.Delete(probe); }
             }
@@ -516,7 +544,15 @@ namespace CodexUsageMonitor
                         if (!Equals(policy["networkAccess"], false) || !Equals(policy["type"], "readOnly") ||
                             command.Count != 5 || !Equals(command[3], "echo") || !Equals(command[4], "CodexUsageMonitor-PROBE"))
                             throw new Exception("Unsafe probe parameters.");
-                        string marker = File.Exists(Path.Combine(home, "probe-mode")) ? "wrong" : "CodexUsageMonitor-PROBE\r\n";
+                        string probe = Path.Combine(home, "probe-mode");
+                        string mode = File.Exists(probe) ? File.ReadAllText(probe) : null;
+                        if (mode != null && mode.StartsWith("error-", StringComparison.Ordinal))
+                        {
+                            Console.WriteLine(Json.Serialize(new { id = id, error = new {
+                                message = "private-fixture CreateProcessWithLogonW failed: " + mode.Substring(6) } }));
+                            continue;
+                        }
+                        string marker = mode == null ? "CodexUsageMonitor-PROBE\r\n" : "wrong";
                         Console.WriteLine(Json.Serialize(new { id = id, result = new { exitCode = 0, stdout = marker } }));
                     }
                     else if (Equals(request["method"], "account/rateLimits/read"))

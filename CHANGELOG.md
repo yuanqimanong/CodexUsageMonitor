@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.0
+
+- Report the standalone CLI sandbox result separately from desktop verification. Surface Windows launch errors 3 and 1920 without exposing raw RPC messages.
+- Show explicit MXC selection or the configured legacy fallback when MXC is preferred. Compare the MXC preference before and after account switches.
+- Add an opt-in Windows integration test that requires a successful read-only echo in each switched profile with MXC preferred.
+
 ## 2.4.0
 
 - Pin the C# compiler, use the checked-in ICO and compare Release EXEs from separate build directories. Verify the current file on manual same-version update checks.

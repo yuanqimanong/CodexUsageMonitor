@@ -73,7 +73,8 @@ namespace CodexUsageMonitor
             if (config == null) throw new InvalidOperationException("无法读取沙箱配置。");
             var windows = JsonValue.AsObject(JsonValue.Get(config, "windows"));
             return string.Join("\n", JsonValue.GetString(config, "sandbox_mode"),
-                JsonValue.GetString(windows, "sandbox"), JsonValue.GetString(config, "approval_policy"));
+                JsonValue.GetString(windows, "sandbox"), JsonValue.GetString(config, "approval_policy"),
+                AppServerClient.PreferMxc(config).ToString());
         }
 
         private string VerifySwitch(string id, string before)
