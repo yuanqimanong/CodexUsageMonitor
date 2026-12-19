@@ -36,6 +36,7 @@ namespace CodexUsageMonitor
         private readonly DispatcherTimer collapseTimer;
         private readonly DispatcherTimer expandTimer;
         private readonly Forms.NotifyIcon trayIcon;
+        private AboutWindow aboutWindow;
         private readonly Forms.ToolStripMenuItem showMenuItem;
         private readonly Forms.ToolStripMenuItem topMostMenuItem;
         private readonly Forms.ToolStripMenuItem edgeSnapMenuItem;
@@ -206,8 +207,11 @@ namespace CodexUsageMonitor
                 Dispatcher.BeginInvoke(new Action(ToggleStartup));
             };
             trayMenu.Items.Add(startupMenuItem);
-            AddUpdateMenu(trayMenu);
             trayMenu.Items.Add(new Forms.ToolStripSeparator());
+
+            var aboutMenuItem = new Forms.ToolStripMenuItem("关于");
+            aboutMenuItem.Click += delegate { Dispatcher.BeginInvoke(new Action(ShowAbout)); };
+            trayMenu.Items.Add(aboutMenuItem);
 
             Forms.ToolStripMenuItem exitMenuItem =
                 new Forms.ToolStripMenuItem("退出");
@@ -280,6 +284,21 @@ namespace CodexUsageMonitor
             SyncVisibilityMenuText();
         }
 
+        private void ShowAbout()
+        {
+            if (exiting) return;
+            if (aboutWindow == null)
+            {
+                aboutWindow = new AboutWindow(() => AccountsView.IsInteracting);
+                aboutWindow.Closed += delegate { aboutWindow = null; };
+                aboutWindow.Show();
+            }
+            else
+            {
+                aboutWindow.Activate();
+            }
+        }
+
         public void PrepareForExit()
         {
             if (exiting)
@@ -297,7 +316,7 @@ namespace CodexUsageMonitor
             SaveSettings();
             CancelPendingDrag();
             countdownTimer.Stop();
-            updateTimer.Stop();
+            if (aboutWindow != null) aboutWindow.Close();
             collapseTimer.Stop();
             expandTimer.Stop();
             ChatView.Dispose();

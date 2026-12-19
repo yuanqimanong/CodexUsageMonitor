@@ -22,6 +22,7 @@
 | --- | --- |
 | `App` | 单实例、显示/退出信号、后台启动和未处理异常日志 |
 | `MainWindow` | WPF UI、托盘菜单、主题、方向化半圆状态和设置保存 |
+| `AboutWindow` | 显示当前版本，响应用户手动发起的更新，关闭时丢弃尚未处理的查询和下载结果 |
 | `UsageMonitorService` | 启动轮询、维护快照、重连和状态通知 |
 | `AppServerClient` | 启动本地 `codex app-server`，执行初始化和 JSON-RPC 调用 |
 | `AccountsPanel` / `AccountProfileService` | 在后台执行官方登录、保存 DPAPI 加密的账号存档、切换当前文件凭据 |

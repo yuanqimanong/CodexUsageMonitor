@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.1
+
+- Show the installed version in **关于** directly above **退出** in the tray menu. The quota view still shows the same version.
+- Keep a single manual **更新升级** button in **关于**. Remove the scheduled check and its saved settings.
+
 ## 2.2.0
 
 - Offer a confirmed switch and restart for the Microsoft Store desktop. Wait for all clients to exit and abort on busy clients.
