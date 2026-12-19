@@ -26,8 +26,7 @@ namespace CodexUsageMonitor
         private bool readFailed;
         private bool disposed;
 
-        public Action<string> SwitchAccount { get; set; }
-        public Action<string> RestartAccount { get; set; }
+        public Func<string, bool, string> SwitchAccount { get; set; }
         public Action RefreshLiveQuota { get; set; }
         public bool IsInteracting { get; private set; }
         public double PreferredHeight { get { return 370; } }
@@ -64,18 +63,9 @@ namespace CodexUsageMonitor
         {
             CurrentQuota.Text = active == null ? "" : active.Kind == "API key" ? "无订阅额度" :
                 liveQuota != null && liveQuota.ProfileId == active.Id ?
-                (connection != null && connection.IsStale ? "上次读数 · " : "") + QuotaText(liveQuota) :
+                (connection != null && connection.IsStale ? "上次读数 · " : "") + liveQuota.ComparisonText() :
                 connection != null && connection.ProfileId == active.Id && !connection.IsConnected ?
                     connection.Message : "正在读取额度…";
-        }
-
-        private static string QuotaText(UsageSnapshot quota)
-        {
-            RateWindow window = quota.MostConstrainedWindow;
-            string value = window == null ? (quota.UnlimitedCredits == true ? "无限" : "暂无窗口") :
-                "剩余 " + window.RemainingPercent + "%" + (window.ResetsAt.HasValue ?
-                    " · " + window.ResetsAt.Value.ToLocalTime().ToString("MM-dd HH:mm") + " 重置" : "");
-            return value + " · " + quota.FetchedAt.ToLocalTime().ToString("HH:mm") + " 读取";
         }
 
         private void Quota_Click(object sender, RoutedEventArgs args)
@@ -89,7 +79,7 @@ namespace CodexUsageMonitor
                 {
                     token.ThrowIfCancellationRequested();
                     string result;
-                    try { result = QuotaText(Profiles.ReadSavedQuota(id, token)); }
+                    try { result = Profiles.ReadSavedQuota(id, token).ComparisonText(); }
                     catch (Exception ex)
                     {
                         token.ThrowIfCancellationRequested();
@@ -143,7 +133,7 @@ namespace CodexUsageMonitor
         {
             string id = editing.Id;
             if (MessageBox.Show("移除 " + editing.Name + "（" + editing.ShortId +
-                "）的本机登录存档、备份、备注和宠物偏好？\n再次添加需要重新登录。Codex 会话和宠物文件会保留。",
+                "）的本机登录存档、备份、备注、额度趋势和宠物偏好？\n再次添加需要重新登录。Codex 会话和宠物文件会保留。",
                 BuildInfo.ProductName, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             CloseEditor();
             readings.Remove(id);
@@ -186,21 +176,20 @@ namespace CodexUsageMonitor
         private void Switch_Click(object sender, RoutedEventArgs args)
         {
             AccountRow row = (AccountRow)((Button)sender).DataContext;
-            SwitchTo(row.Id, "正在切换至 " + row.Name + "…");
+            SwitchTo(row.Id, "正在核对目标额度并切换至 " + row.Name + "…");
         }
 
         private void Restart_Click(object sender, RoutedEventArgs args)
         {
             var row = (AccountRow)((Button)sender).DataContext;
-            var restart = RestartAccount;
-            if (busy || disposed || restart == null) return;
+            if (busy || disposed || SwitchAccount == null) return;
             IsInteracting = true;
             var answer = MessageBox.Show("将请求关闭 Codex，切换至 " + row.Name + "（" + row.ShortId +
                 "）后重新打开。\n请先保存工作并结束任务，未完成的任务可能中断。若客户端仍在运行，将取消切换。\n继续吗？",
                 BuildInfo.ProductName, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
             IsInteracting = false;
             if (answer == MessageBoxResult.Yes)
-                Run(() => restart(row.Id), "正在等待 Codex 正常退出…", "账号已切换，已请求打开 Codex。");
+                SwitchTo(row.Id, "正在核对会话、目标额度与沙箱，确认后重启 Codex…", true);
         }
 
         private void Health_Click(object sender, RoutedEventArgs args)
@@ -210,7 +199,7 @@ namespace CodexUsageMonitor
             string rejectedId = connection != null && connection.LoginRequired ? connection.ProfileId : null;
             if (RefreshLiveQuota != null) RefreshLiveQuota();
             string report = null;
-            Run(() => report = Profiles.CheckHealth(confirmedId, rejectedId), "正在检查登录、存档与沙箱配置…",
+            Run(() => report = Profiles.CheckHealth(confirmedId, rejectedId), "正在检查登录、存档并测试只读沙箱…",
                 null, () => report);
         }
 
@@ -219,11 +208,13 @@ namespace CodexUsageMonitor
             SwitchTo(ReapplyButton.Tag as string, "正在重新应用当前登录…");
         }
 
-        private void SwitchTo(string id, string progress)
+        private void SwitchTo(string id, string progress, bool restart = false)
         {
-            Action<string> switchAccount = SwitchAccount;
+            var switchAccount = SwitchAccount;
             if (switchAccount == null || id == null) return;
-            Run(() => switchAccount(id), progress, "登录凭据已更新，请重新打开 Codex。");
+            string report = null;
+            Run(() => report = switchAccount(id, restart), progress, null,
+                () => report + (restart ? "。已请求打开 Codex。" : "。请重新打开 Codex。"));
         }
 
         // Perform DPAPI/file access and interactive login away from the WPF dispatcher.

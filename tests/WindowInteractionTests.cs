@@ -371,9 +371,9 @@ internal static class WindowInteractionTests
         Pass("account label editor, active removal guard and quota action");
 
         // Drive a real row button with a synthetic switch delegate. No active credential file is changed.
-        Action<string> previous = panel.SwitchAccount;
+        var previous = panel.SwitchAccount;
         string selected = null;
-        panel.SwitchAccount = id => selected = id;
+        panel.SwitchAccount = (id, restart) => selected = id;
         try
         {
             Button reapply = (Button)panel.FindName("ReapplyButton");
@@ -465,6 +465,7 @@ internal static class WindowInteractionTests
         Type snapshotType = typeof(MainWindow).Assembly.GetType("CodexUsageMonitor.UsageSnapshot", true);
         object snapshot = Activator.CreateInstance(snapshotType, true);
         snapshotType.GetProperty("PlanType").SetValue(snapshot, "old-plan", null);
+        snapshotType.GetProperty("ProfileId").SetValue(snapshot, "chatgpt-" + new string('a', 64), null);
         snapshotType.GetProperty("UnlimitedCredits").SetValue(snapshot, true, null);
         snapshotType.GetProperty("FetchedAt").SetValue(snapshot, DateTimeOffset.UtcNow, null);
         Type argsType = typeof(MainWindow).Assembly.GetType("CodexUsageMonitor.UsageSnapshotEventArgs", true);
@@ -476,6 +477,15 @@ internal static class WindowInteractionTests
         Require(((TextBlock)window.FindName("MiniRemainingText")).Text == "∞" && tray.Text.Contains("100%"),
             "Starting account has a visible quota on the mini panel and tray");
 
+        var historyButton = (Button)window.FindName("HistoryButton");
+        Require(historyButton.IsEnabled, "History requires a verified account");
+        RaiseClick(historyButton);
+        var history = (Window)Field(window, "historyWindow").GetValue(window);
+        var days = (ItemsControl)history.FindName("Days");
+        PumpUntil(() => days.Items.Count == 7);
+        Require(((Button)history.FindName("ToggleButton")).Content.ToString() == "开启记录",
+            "The account has no history until explicitly enabled");
+
         changed.Invoke(window, new object[] { service, oldArgs }); // Queued before the identity change.
         ((IDisposable)service.GetType().GetMethod("PauseForAccountSwitch").Invoke(service, null)).Dispose();
         changed.Invoke(window, new object[] { service, oldArgs }); // Arrived late from the old client.
@@ -486,6 +496,8 @@ internal static class WindowInteractionTests
                 ((TextBlock)window.FindName("PlanText")).Text == string.Empty && !tray.Text.Contains("100%"),
             "New identity clears the expanded, mini and tray quotas and rejects previous-generation updates");
         Pass("identity change clears every quota surface and rejects late results");
+        Require(!history.IsVisible && !historyButton.IsEnabled, "Account change closes the old chart");
+        Pass("seven-day history is opt-in and closes on account change");
 
         generation = (int)service.GetType().GetProperty("Generation").GetValue(service, null);
         var bucket = new Dictionary<string, object> { { "planType", "plus" }, { "individualLimit",

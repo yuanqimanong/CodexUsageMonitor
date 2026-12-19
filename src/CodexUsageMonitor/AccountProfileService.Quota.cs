@@ -91,12 +91,34 @@ namespace CodexUsageMonitor
         }
 
         private readonly Dictionary<string, Alert> alerts = new Dictionary<string, Alert>();
+        private readonly Dictionary<string, HashSet<string>> depleted = new Dictionary<string, HashSet<string>>();
+
+        public bool Recovered { get; private set; }
+
+        private void ObserveRecovery(UsageSnapshot snapshot, RateWindowKind kind)
+        {
+            HashSet<string> blocked;
+            if (!depleted.TryGetValue(snapshot.ProfileId, out blocked))
+                blocked = new HashSet<string>();
+            bool wasBlocked = blocked.Count > 0;
+            foreach (var group in snapshot.Windows.Where(w => w.Kind == kind)
+                         .GroupBy(w => w.Identity))
+            {
+                if (group.Any(w => w.RemainingPercent == 0)) blocked.Add(group.Key);
+                else blocked.Remove(group.Key);
+            }
+            if (blocked.Count > 0) depleted[snapshot.ProfileId] = blocked;
+            else depleted.Remove(snapshot.ProfileId);
+            Recovered = wasBlocked && blocked.Count == 0;
+        }
 
         public int Observe(UsageSnapshot snapshot)
         {
+            Recovered = false;
             if (snapshot == null || string.IsNullOrEmpty(snapshot.ProfileId)) return 0;
             RateWindow window = snapshot.MostConstrainedWindow;
             if (window == null) return 0;
+            ObserveRecovery(snapshot, window.Kind);
             string key = snapshot.ProfileId + "/" + window.Identity;
             Alert alert;
             if (!alerts.TryGetValue(key, out alert) || alert.Reset != window.ResetsAt)

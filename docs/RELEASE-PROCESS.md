@@ -8,16 +8,18 @@
 - Windows PowerShell 5.1 或更高版本。
 - Visual Studio Build Tools 2019 或更高版本。
 - 安装 `.NET desktop build tools`。
-- 首次构建可访问 `nuget.org`，用于还原官方的 .NET Framework 4.0 reference assemblies。
+- 首次构建可访问 `nuget.org`，用于还原 .NET Framework 4.0 引用程序集和固定版本的 Roslyn。
 - 发布到 GitHub 时安装并登录 GitHub CLI：`gh auth status`。
 
 发布前先确认工作区内容正确。打包脚本调用现有的
 `src/CodexUsageMonitor/build.ps1`，先还原固定版本
-`Microsoft.NETFramework.ReferenceAssemblies.net40`，再执行 `.NET Framework 4.0`、
-`Release`、`x64` 构建。该包仅参与编译，不进入最终发布目录。MSBuild 的 `bin`/`obj`
+`Microsoft.NETFramework.ReferenceAssemblies.net40` 和 `Microsoft.Net.Compilers.Toolset`，再执行 `.NET Framework 4.0`、
+`Release`、`x64` 构建。两个包仅参与编译，不进入最终发布目录。MSBuild 的 `bin`/`obj`
 中间目录已被 Git 忽略；最终 EXE、ZIP 与哈希清单只写入仓库外目录。
 
 ## 2. 预览与构建
+
+Release 启用确定性编译并使用仓库内的 ICO。仅在更新图标时手动运行 `src/CodexUsageMonitor/Assets/Generate-Icon.ps1` 并提交新资源。构建后执行 `.\scripts\Test-ReproducibleBuild.ps1`，在另一个目录重建并比较原始 EXE 的 SHA-256。PR 工作流保留 `reviewed-exe` 七天，发布前可与本地构建比对。ZIP 元数据包含时间，压缩包应与各自发布清单核对。
 
 先预览。`-WhatIf` 不构建，也不创建目录：
 

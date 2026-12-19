@@ -32,7 +32,8 @@ namespace CodexUsageMonitor
                             Directory.Exists(Path.Combine(home, ".sandbox-bin")) ?
                             "elevated · 已找到设置标记" : "elevated · 设置标记或目录缺失，请检查 Windows 设置") :
                         sandbox == "unelevated" ? "unelevated" : "未指定或其他模式";
-                    results.Add("沙箱配置 " + policy + " / " + setup + "（未执行沙箱命令）");
+                    results.Add("沙箱配置 " + policy + " / " + setup);
+                    results.Add(client.ProbeWindowsSandbox());
                 }
             }
             catch (Exception)
@@ -104,6 +105,13 @@ namespace CodexUsageMonitor
             }
         }
 
+        private string HistoryPath(string id)
+        {
+            string path = Path.ChangeExtension(ProfilePath(id), ".history");
+            CheckPath(path);
+            return path;
+        }
+
         public void RemoveSaved(string id)
         {
             CheckFileStore(true);
@@ -113,12 +121,14 @@ namespace CodexUsageMonitor
                 string previous = PreviousPath(id);
                 string label = LabelPath(id);
                 string pet = PetPreferencePath(id);
+                string history = HistoryPath(id);
                 Credential live = ReadLive(AuthPath);
                 if (live != null && live.Info.Id == id)
                     throw new InvalidOperationException("不能移除当前账号，请先切换到其他账号。");
                 // Delete the backup first so it cannot resurrect the profile. The
                 // live login, sandbox, native pet files and sessions are never targets.
                 File.Delete(label);
+                File.Delete(history);
                 File.Delete(pet);
                 File.Delete(previous);
                 File.Delete(primary);

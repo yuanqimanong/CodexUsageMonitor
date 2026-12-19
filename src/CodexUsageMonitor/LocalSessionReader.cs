@@ -94,6 +94,7 @@ namespace CodexUsageMonitor
     {
         public List<RunningSession> Sessions { get; set; }
         public string Error { get; set; }
+        public bool UnreadableSession { get; set; }
     }
 
     // Read only recent, existing main threads. Orphaned rollout files never enter this list.
@@ -143,8 +144,8 @@ namespace CodexUsageMonitor
                         SessionMetrics metrics = current.Parser.Snapshot();
                         if (metrics.IsRunning) result.Sessions.Add(new RunningSession { Session = session, Metrics = metrics });
                     }
-                    catch (IOException) { retained.Remove(session.Id); }
-                    catch (UnauthorizedAccessException) { retained.Remove(session.Id); }
+                    catch (IOException) { retained.Remove(session.Id); result.UnreadableSession = true; }
+                    catch (UnauthorizedAccessException) { retained.Remove(session.Id); result.UnreadableSession = true; }
                 }
                 foreach (string id in cache.Keys.Where(id => !retained.Contains(id)).ToList()) cache.Remove(id);
             }

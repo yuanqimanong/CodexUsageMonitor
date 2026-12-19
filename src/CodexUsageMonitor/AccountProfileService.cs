@@ -745,7 +745,7 @@ namespace CodexUsageMonitor
             return dacl == null ? Enumerable.Empty<GenericAce>() : dacl.Cast<GenericAce>().Where(ace => ace.IsInherited);
         }
 
-        private static bool IsRetryableReplaceError(IOException error)
+        internal static bool IsRetryableReplaceError(IOException error)
         {
             // Only retry native errors for which both original filenames are intact.
             int result = Marshal.GetHRForException(error);

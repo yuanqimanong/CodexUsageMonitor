@@ -27,7 +27,7 @@ namespace CodexUsageMonitor
         {
             if (!UpdateButton.IsEnabled) return;
             RunUpdateJob("正在查询新版本…", ReleaseUpdater.Check, OfferUpdate,
-                "无法查询新版本，请检查 GitHub 连接后重试。");
+                "暂时无法核验版本或文件，请检查 GitHub 连接后重试。");
         }
 
         private void OfferUpdate(ReleaseUpdater release)
@@ -35,6 +35,13 @@ namespace CodexUsageMonitor
             if (release == null)
             {
                 ShowStatus("当前没有可用更新。");
+                return;
+            }
+            if (release.MatchesPublishedFile.HasValue)
+            {
+                ShowStatus(release.MatchesPublishedFile.Value
+                    ? "已是最新版本，SHA-256 与 GitHub 发布版一致。"
+                    : "版本已是最新，文件与 GitHub 发布版不同。自编译版本可能有差异，已保留当前文件。");
                 return;
             }
             if (!ReleaseUpdater.Portable(Assembly.GetExecutingAssembly().Location))

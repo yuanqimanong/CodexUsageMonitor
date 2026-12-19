@@ -52,6 +52,48 @@ namespace CodexUsageMonitor
         public DateTimeOffset FetchedAt { get; set; }
         public List<RateWindow> Windows { get; private set; }
 
+        public RateWindow ForDuration(long minutes)
+        {
+            return Windows.Where(w => w.Kind == RateWindowKind.RateLimit &&
+                w.WindowDurationMinutes == minutes).OrderBy(w => w.RemainingPercent)
+                .ThenBy(w => w.ResetsAt ?? DateTimeOffset.MaxValue).FirstOrDefault();
+        }
+
+        public RateWindow PersonalLimit
+        {
+            get
+            {
+                return Windows.Where(w => w.Kind == RateWindowKind.SpendingLimit)
+                    .OrderBy(w => w.RemainingPercent).FirstOrDefault();
+            }
+        }
+
+        public string ComparisonText()
+        {
+            var shortLimit = ForDuration(300);
+            var weekly = ForDuration(10080);
+            var personal = PersonalLimit;
+            var lowest = MostConstrainedWindow;
+            string read = FetchedAt.ToLocalTime().ToString("MM-dd HH:mm") + " 读取";
+            if (lowest == null) return (UnlimitedCredits == true ? "无限" : "暂无窗口") + " · " + read;
+            var amounts = new List<string>();
+            var times = new List<string>();
+            Action<string, RateWindow> add = (label, window) =>
+            {
+                if (window == null) return;
+                amounts.Add(label + " " + window.RemainingPercent + "%");
+                if (window.ResetsAt.HasValue)
+                    times.Add(label + " " + window.ResetsAt.Value.ToLocalTime().ToString("MM-dd HH:mm"));
+            };
+            add("5h", shortLimit);
+            add("周", weekly);
+            add("个人", personal);
+            if (lowest != shortLimit && lowest != weekly && lowest != personal)
+                add("最低", lowest);
+            return string.Join("   ", amounts) + " · " + read +
+                (times.Count == 0 ? "" : "\n重置   " + string.Join("   ", times));
+        }
+
         public RateWindow MostConstrainedWindow
         {
             get

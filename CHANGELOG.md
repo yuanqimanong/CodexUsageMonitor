@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.0
+
+- Pin the C# compiler, use the checked-in ICO and compare Release EXEs from separate build directories. Verify the current file on manual same-version update checks.
+- Check the target login before switching, block desktop restarts when active sessions are detected, and verify the login, quota owner, sandbox and pet after the switch.
+- Compare five-hour, weekly and personal quota windows on the accounts page. Notify once when exhausted quota becomes usable again.
+- Add optional, per-account seven-day quota trends protected by Windows DPAPI. Clear the history when disabled or when the saved account is removed.
+
 ## 2.2.1
 
 - Show the installed version in **关于** directly above **退出** in the tray menu. The quota view still shows the same version.

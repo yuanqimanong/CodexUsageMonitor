@@ -4,7 +4,8 @@
 [CmdletBinding()]
 param(
     [string]$CodexExecutable = (Get-Command codex.exe -ErrorAction Stop).Source,
-    [string]$ApplicationPath
+    [string]$ApplicationPath,
+    [string]$ConfiguredSandboxHome
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,6 +27,8 @@ function Read-OfficialSandboxConfig {
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardInput = $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $start.StandardErrorEncoding = [Text.Encoding]::UTF8
     $start.EnvironmentVariables['CODEX_HOME'] = $homePath
     foreach ($key in @('OPENAI_API_KEY', 'CODEX_ACCESS_TOKEN', 'CODEX_API_KEY')) {
         $start.EnvironmentVariables.Remove($key)
@@ -50,7 +53,8 @@ function Read-OfficialSandboxConfig {
             $line = $child.StandardOutput.ReadLineAsync()
             $remaining = [Math]::Max(0, [int](20000 - $timer.ElapsedMilliseconds))
             if (!$line.Wait($remaining) -or $null -eq $line.Result) { break }
-            $message = $line.Result | ConvertFrom-Json
+            try { $message = $line.Result | ConvertFrom-Json -ErrorAction Stop }
+            catch { throw 'Cannot decode the official CLI JSON response.' }
             if ($message.id -eq 2) {
                 if ($message.error) { throw ('config/read failed with code ' + $message.error.code) }
                 $config = $message.result.config
@@ -147,6 +151,48 @@ try {
     }
     Write-Output 'PASS both switches preserved owner and DACL on .sandbox, .sandbox-secrets and .sandbox-bin'
     Write-Output ('PASS both switches preserved config.toml SHA-256 and official config/read: ' + $before)
+
+    # Exercise the full checked path with two distinct custom pet selections.
+    $clientType = $assembly.GetType('CodexUsageMonitor.AppServerClient', $true)
+    $success = $clientType.GetField('SandboxProbePassed').GetRawConstantValue()
+    $checked = $type.GetMethod('SwitchChecked', [Reflection.BindingFlags]'Instance,NonPublic')
+    foreach ($item in @(
+        @{ from = 'custom:fixture-b'; target = $alpha; expected = $null },
+        @{ from = 'custom:fixture-a'; target = $beta; expected = 'custom:fixture-b' },
+        @{ from = $null; target = $alpha; expected = 'custom:fixture-a' },
+        @{ from = $null; target = $beta; expected = 'custom:fixture-b' }
+    )) {
+        if ($item.from) {
+            $client = [Activator]::CreateInstance($clientType)
+            try {
+                $client.Start($homePath)
+                $null = $client.WriteDesktopPetSelection($client.ReadDesktopPetConfig(), $item.from)
+            } finally { $client.Dispose() }
+        }
+        $report = $checked.Invoke($profiles, @($item.target, $false))
+        $client = [Activator]::CreateInstance($clientType)
+        try {
+            $client.Start($homePath)
+            if ($client.ReadDesktopPetConfig().Selection -cne $item.expected) { throw 'Pet readback failed.' }
+        } finally { $client.Dispose() }
+        if ((Read-OfficialSandboxConfig) -ne $before -or
+            ($profiles.ListAccounts() | Where-Object IsActive).Id -ne $item.target) {
+            throw 'Checked switch changed sandbox policy or active account.'
+        }
+        if ($report.Contains($success)) { Write-Output 'PASS sandbox echo in the isolated home' }
+        else { Write-Output 'NOTE isolated home has no verified sandbox echo' }
+        # A synthetic home has no provisioned Windows secrets. Never copy them.
+        # Optionally check the real provisioned sandbox separately after each switch.
+        if ($ConfiguredSandboxHome) {
+            $probe = [Activator]::CreateInstance($clientType)
+            try {
+                $probe.Start((Resolve-Path -LiteralPath $ConfiguredSandboxHome).Path)
+                if ($probe.ProbeWindowsSandbox() -cne $success) { throw 'Configured Windows sandbox echo failed.' }
+            } finally { $probe.Dispose() }
+            Write-Output 'PASS configured Windows sandbox readiness and read-only echo after isolated switch'
+        }
+    }
+    Write-Output 'PASS checked A-B-A-B switches with official CLI, distinct custom pets and unchanged sandbox policy'
 } finally {
     $env:CODEX_USAGE_MONITOR_CODEX_EXE = $previousCli
     $target = [IO.Path]::GetFullPath($fixture)

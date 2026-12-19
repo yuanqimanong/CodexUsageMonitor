@@ -24,7 +24,7 @@
         <Button x:Name="UpdateButton" Margin="0,22,0,0" Height="36" Content="更新升级"
                 Foreground="{DynamicResource SurfaceBrush}" Background="{DynamicResource AccentBrush}"
                 Cursor="Hand" FontWeight="SemiBold" Click="Update_Click"
-                ToolTip="从 GitHub 获取新版本，确认后下载并安装">
+                ToolTip="核对 GitHub 版本和同版本文件，有新版时确认后安装">
             <Button.Template>
                 <ControlTemplate TargetType="Button">
                     <Border x:Name="ButtonSurface" Background="{TemplateBinding Background}" CornerRadius="7">

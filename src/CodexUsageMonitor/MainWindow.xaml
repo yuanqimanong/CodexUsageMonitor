@@ -186,11 +186,15 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="FooterText" Margin="0,0,12,0" VerticalAlignment="Center"
                                    FontFamily="Microsoft YaHei UI" FontSize="10" TextTrimming="CharacterEllipsis"
                                    Text="Codex Desktop · 每分钟兜底刷新" Foreground="{DynamicResource MutedTextBrush}"/>
-                        <TextBlock x:Name="VersionText" Grid.Column="1" VerticalAlignment="Center" FontFamily="Segoe UI" FontSize="10"
+                        <Button x:Name="HistoryButton" Grid.Column="1" Content="额度趋势" Width="64" Height="24" Margin="0,0,8,0"
+                                Style="{StaticResource ChromeButtonStyle}" IsEnabled="False" FontFamily="Microsoft YaHei UI"
+                                FontSize="11" Click="History_Click" ToolTip="查看当前账号近七天的本地额度趋势"/>
+                        <TextBlock x:Name="VersionText" Grid.Column="2" VerticalAlignment="Center" FontFamily="Segoe UI" FontSize="10"
                                    Foreground="{DynamicResource VersionBrush}"/>
                     </Grid>
               </Grid>
