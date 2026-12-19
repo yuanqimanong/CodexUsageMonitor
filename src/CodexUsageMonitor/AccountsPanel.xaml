@@ -37,7 +37,11 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <TextBlock Text="当前账号" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                <DockPanel>
+                    <TextBlock Text="当前账号" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                    <TextBlock x:Name="CurrentQuota" Foreground="{DynamicResource AccentBrush}" FontWeight="SemiBold"
+                               TextAlignment="Right" TextTrimming="CharacterEllipsis" Margin="8,0,0,0"/>
+                </DockPanel>
                 <TextBlock x:Name="CurrentName" Grid.Row="1" Text="正在读取…" Margin="0,4,0,3"
                            FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="18" FontWeight="SemiBold"
                            TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
@@ -49,6 +53,8 @@
                                VerticalAlignment="Center" Visibility="Collapsed" TextTrimming="CharacterEllipsis"
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button x:Name="LabelButton" Content="备注" Style="{StaticResource AccountButton}" Width="42"
+                                Height="24" Visibility="Collapsed" Click="Edit_Click"/>
                         <Button x:Name="ReapplyButton" Content="重新应用" Style="{StaticResource AccountButton}" Height="24"
                                 ToolTip="从存档重新应用当前账号的登录凭据" Visibility="Collapsed" Click="Reapply_Click"/>
                         <Button x:Name="SaveButton" Content="保存当前" Style="{StaticResource AccountButton}"
@@ -58,11 +64,15 @@
             </Grid>
         </Border>
         <Grid Grid.Row="1">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <TextBlock x:Name="SavedCount" Text="其他账号" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="12"/>
-            <Button x:Name="LoginButton" Content="登录新账号" Grid.Column="1" Style="{StaticResource LoginAction}"
+            <Button x:Name="HealthButton" Grid.Column="1" Content="健康检查" Style="{StaticResource AccountButton}"
+                    Margin="0,0,4,0" Click="Health_Click" ToolTip="检查登录状态、账号存档和 Windows 沙箱配置"/>
+            <Button x:Name="QuotaButton" Grid.Column="2" Content="刷新额度" Style="{StaticResource AccountButton}"
+                    Margin="0,0,6,0" Click="Quota_Click" ToolTip="在独立临时目录逐个读取其他 ChatGPT 账号的额度"/>
+            <Button x:Name="LoginButton" Content="登录新账号" Grid.Column="3" Style="{StaticResource LoginAction}"
                     ToolTip="通过官方 Codex 登录并保存账号" VerticalAlignment="Center" Click="Login_Click"/>
-            <Button x:Name="CancelButton" Content="取消登录" Grid.Column="1" Style="{StaticResource AccountButton}"
+            <Button x:Name="CancelButton" Content="取消登录" Grid.Column="3" Style="{StaticResource AccountButton}"
                     Width="88" Background="{DynamicResource ChromeHoverBrush}"
                     VerticalAlignment="Center" Visibility="Collapsed" Click="Cancel_Click"/>
         </Grid>
@@ -78,12 +88,21 @@
                                                FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
                                     <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}" Margin="0,1,0,0"
                                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
+                                    <TextBlock Text="{Binding Quota}" Foreground="{DynamicResource AccentBrush}"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Quota}"/>
                                 </StackPanel>
-                                <Button Grid.Column="1" Content="{Binding ActionText}" IsEnabled="{Binding CanSwitch}"
-                                        AutomationProperties.Name="{Binding ActionName}"
-                                        ToolTip="切换前请退出 Codex/ChatGPT 桌面应用和 Codex CLI，切换后重新打开。"
-                                        Style="{StaticResource AccountButton}" Width="68" Foreground="{DynamicResource SecondaryTextBrush}"
-                                        VerticalAlignment="Center" Click="Switch_Click"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="{Binding ActionText}" IsEnabled="{Binding CanSwitch}"
+                                            AutomationProperties.Name="{Binding ActionName}"
+                                            ToolTip="切换前请退出 Codex/ChatGPT 桌面应用和 Codex CLI，切换后重新打开。"
+                                            Style="{StaticResource AccountButton}" Width="62" Foreground="{DynamicResource SecondaryTextBrush}"
+                                            VerticalAlignment="Center" Click="Switch_Click"/>
+                                    <Button Content="切换并重启" IsEnabled="{Binding CanSwitch}"
+                                            ToolTip="正常关闭 Microsoft Store 版 Codex，切换后重新打开"
+                                            Style="{StaticResource AccountButton}" Width="76" Click="Restart_Click"/>
+                                    <Button Content="管理" ToolTip="编辑备注或移除本机存档" Style="{StaticResource AccountButton}"
+                                            Width="46" Click="Edit_Click"/>
+                                </StackPanel>
                             </Grid>
                         </Border>
                     </DataTemplate>
@@ -95,5 +114,22 @@
                    Text="暂无其他账号"/>
         <TextBlock x:Name="StatusText" Grid.Row="3" Margin="0,8,0,0" TextWrapping="Wrap"
                    Style="{StaticResource Caption}"/>
+        <Border x:Name="Editor" Grid.RowSpan="4" Visibility="Collapsed" CornerRadius="10"
+                Background="{DynamicResource SurfaceRaisedBrush}" Padding="20">
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock x:Name="EditorName" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Margin="0,14,0,5" Text="本机备注 · 最多 24 个字符，留空清除" Style="{StaticResource Caption}"/>
+                <TextBox x:Name="LabelText" MaxLength="24" Padding="8,5" FontSize="14" Background="{DynamicResource SurfaceBrush}"
+                         Foreground="{DynamicResource PrimaryTextBrush}" CaretBrush="{DynamicResource PrimaryTextBrush}"/>
+                <DockPanel Margin="0,16,0,0">
+                    <Button x:Name="RemoveButton" Content="移除存档" Foreground="{DynamicResource WarningBrush}"
+                            Style="{StaticResource AccountButton}" Click="Remove_Click"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Content="取消" Style="{StaticResource AccountButton}" Click="Dismiss_Click"/>
+                        <Button Content="保存备注" Style="{StaticResource LoginAction}" Click="Rename_Click"/>
+                    </StackPanel>
+                </DockPanel>
+            </StackPanel>
+        </Border>
     </Grid>
 </UserControl>

@@ -11,6 +11,8 @@ $sources = @(
     'tests\QuotaAccountTests.cs'
     'src\CodexUsageMonitor\UsageMonitorService.cs'
     'src\CodexUsageMonitor\AccountProfileService.cs'
+    'src\CodexUsageMonitor\AccountProfileService.Management.cs'
+    'src\CodexUsageMonitor\AccountProfileService.Quota.cs'
     'src\CodexUsageMonitor\AccountProfileService.Pets.cs'
     'src\CodexUsageMonitor\AppServerClient.cs'
     'src\CodexUsageMonitor\BuildInfo.cs'

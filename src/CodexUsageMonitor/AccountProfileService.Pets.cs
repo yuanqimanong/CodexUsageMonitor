@@ -168,13 +168,15 @@ namespace CodexUsageMonitor
                         throw new InvalidOperationException("当前登录已在外部更换。");
                     CheckPath(Path.Combine(home, "config.toml"));
                     if (before != after)
-                    using (var client = new AppServerClient())
                     {
-                        client.Start(home);
-                        var config = client.ReadDesktopPetConfig();
-                        // A different local choice made since the switch takes precedence.
-                        if (config.Selection == before && config.Selection != after)
-                            client.WriteDesktopPetSelection(config, after);
+                        using (var client = new AppServerClient())
+                        {
+                            client.Start(home);
+                            var config = client.ReadDesktopPetConfig();
+                            // A different local choice made since the switch takes precedence.
+                            if (config.Selection == before)
+                                client.WriteDesktopPetSelection(config, after);
+                        }
                     }
                     WritePetRecord(AppliedPetPath, new Dictionary<string, string>
                     {

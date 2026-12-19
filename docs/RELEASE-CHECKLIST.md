@@ -23,6 +23,8 @@
 ## 3. 功能
 
 - [ ] Codex Desktop 已安装并登录时能读取 rate-limit。
+- [ ] 运行 `scripts/Test-ReleaseUpdater.ps1` 验证下载校验、拒绝降级、运行中替换和失败回退。发布后添加 `-VerifyLatest` 验证公开资产。
+- [ ] 以隔离账号验证额度查询中途取消、续期后断网、移除存档、重启被阻止和按账号去重提醒。
 - [ ] 在 Windows PowerShell 中执行 `scripts/Test-AccountProfiles.ps1` 和 `scripts/Test-QuotaAccounts.ps1`，验证加密存档、切换回滚、外部登录变化与迟到的额度响应。
 - [ ] 覆盖缺失或相同刷新时间的 A→B→A、损坏的独立存档、额度响应归属不同、仅个人额度和暂无时间窗口。
 - [ ] Release 构建后在 Windows PowerShell 5.1 运行 `scripts/Test-AccountSandbox.ps1` 和 `scripts/Test-DesktopPetConfig.ps1`。用模拟账号比对官方 CLI 在切换前后解析出的审批和沙箱设置、目录所有者和访问权限，并验证宠物恢复。另在桌面端重启后用新账号运行一个受沙箱约束的任务，验证实际运行环境。

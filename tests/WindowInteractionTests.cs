@@ -248,6 +248,7 @@ internal static class WindowInteractionTests
             info.GetProperty("MaskedEmail").SetValue(account, "s***@example.test", null);
             if (i == 0) info.GetProperty("ActiveEmail").SetValue(account, "sam@example.test", null);
             info.GetProperty("Kind").SetValue(account, "ChatGPT", null);
+            if (i == 1) info.GetProperty("Label").SetValue(account, "Work", null);
             info.GetProperty("Plan").SetValue(account, "plus", null);
             info.GetProperty("IsActive").SetValue(account, i == 0, null);
             info.GetProperty("IsSaved").SetValue(account, i != 11, null);
@@ -259,6 +260,19 @@ internal static class WindowInteractionTests
         panel.Arrange(new Rect(0, 0, 460, panel.PreferredHeight));
         panel.UpdateLayout();
         Require(((TextBlock)panel.FindName("CurrentName")).Text == "sam@example.test", "The active account shows its full email");
+        Type quotaType = typeof(MainWindow).Assembly.GetType("CodexUsageMonitor.UsageSnapshot", true);
+        object quota = Activator.CreateInstance(quotaType, true);
+        quotaType.GetProperty("ProfileId").SetValue(quota, "test-0", null);
+        quotaType.GetProperty("UnlimitedCredits").SetValue(quota, true, null);
+        var publish = panel.GetType().GetMethod("SetCurrentQuota", PrivateInstance);
+        publish.Invoke(panel, new object[] { quota });
+        var currentQuota = (TextBlock)panel.FindName("CurrentQuota");
+        Require(currentQuota.Text.Contains("无限"), "The active account shows live quota");
+        quotaType.GetProperty("ProfileId").SetValue(quota, "test-1", null);
+        publish.Invoke(panel, new object[] { quota });
+        Require(!currentQuota.Text.Contains("无限"), "A different account's reading cannot appear in the active card");
+        publish.Invoke(panel, new object[] { null });
+        Pass("account page quota verified against active identity");
         Require(list.Items.Count == 11 && ((ScrollViewer)panel.FindName("AccountScroller")).ScrollableHeight > 0,
             "All other saved accounts remain reachable by scrolling");
         for (int i = 9; i <= 10; i++)
@@ -272,6 +286,16 @@ internal static class WindowInteractionTests
             Require(action.IsEnabled == (i == 9) && Equals(action.Content, i == 9 ? "使用备份" : "需登录"),
                 "Damaged row action=" + action.Content + ", enabled=" + action.IsEnabled + ", index=" + i);
         }
+
+        object item = list.Items[0];
+        Require(((string)item.GetType().GetProperty("Name").GetValue(item, null)).Contains("Work"), "Inactive label shown");
+        RaiseClick((Button)panel.FindName("LabelButton"));
+        Require(((Border)panel.FindName("Editor")).Visibility == Visibility.Visible &&
+            ((Button)panel.FindName("RemoveButton")).Visibility == Visibility.Collapsed,
+            "The active label editor cannot delete a live account");
+        panel.GetType().GetMethod("Dismiss_Click", PrivateInstance).Invoke(panel, new object[] { null, null });
+        Require(((Button)panel.FindName("QuotaButton")).IsEnabled && !panel.IsInteracting, "Quota lookup available after editing");
+        Pass("account label editor, active removal guard and quota action");
 
         // Drive a real row button with a synthetic switch delegate. No active credential file is changed.
         Action<string> previous = panel.SwitchAccount;

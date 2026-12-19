@@ -67,6 +67,8 @@ namespace CodexUsageMonitor
                 TestFileSecurity(root);
                 TestRotationAndRecovery(root);
                 TestDamagedLiveFile(root);
+                TestLabelsAndRemoval(root);
+                TestDesktopRestart();
                 TestReplaceContention(root);
                 DesktopPetHistoryTests.Run(root);
                 TestPetSelection(root);
@@ -408,6 +410,7 @@ namespace CodexUsageMonitor
             byte[] damaged = Utf8.GetBytes("{\"partial\":\"fake-secret");
             File.WriteAllBytes(auth, damaged);
             Reject(service.SaveCurrent);
+            Check(service.CheckHealth(null, null).Contains("登录文件异常"), "missing damaged login diagnostic");
             service.Login(CancellationToken.None);
             Check(service.ListAccounts().Count == 2 && service.LiveLoginDamaged &&
                 File.ReadAllBytes(auth).SequenceEqual(damaged), "malformed login blocked isolated login or listing");
@@ -429,6 +432,65 @@ namespace CodexUsageMonitor
                 catch (IOException) { }
             }
             Console.WriteLine("PASS damaged live login, independent login, encrypted recovery and concurrent replacement");
+        }
+
+        private static void TestLabelsAndRemoval(string root)
+        {
+            string home = Directory.CreateDirectory(Path.Combine(root, "labels")).FullName;
+            string auth = Path.Combine(home, "auth.json");
+            string vault = Path.Combine(root, "labels-vault");
+            string a = OAuth("a", "work", "a", null);
+            File.WriteAllText(auth, a, Utf8);
+            var service = new AccountProfileService(home, vault, delegate { }, null);
+            service.SaveCurrent();
+            string id = service.ListAccounts().Single().Id;
+            Reject(delegate { service.RemoveSaved(id); });
+            Check(service.CheckHealth(null, id).Contains("登录失效") &&
+                !service.CheckHealth(null, "another account").Contains("登录失效") &&
+                service.CheckHealth(id, null).Contains("已通过额度查询"), "incorrect active account health");
+            Reject(delegate { service.RenameSaved(id, new string('a', 25)); });
+            service.RenameSaved(id, "  personal-alias ");
+            string label = Directory.GetFiles(vault, "*.label", SearchOption.AllDirectories).Single();
+            Check(service.ListAccounts().Single().Label == "personal-alias" &&
+                !Utf8.GetString(File.ReadAllBytes(label)).Contains("personal-alias"), "unencrypted or lost label");
+            service.RenameSaved(id, "");
+            Check(!File.Exists(label), "clearing label failed");
+            service.RenameSaved(id, "主号");
+            File.WriteAllText(auth, OAuth("a", "work", "renewed", null), Utf8);
+            service.SaveCurrent();
+            string b = OAuth("b", "work", "b", null);
+            File.WriteAllText(auth, b, Utf8);
+            service.SaveCurrent();
+            Check(service.ListAccounts().Single(x => x.Id == id).Label == "主号", "lost label after rotation");
+            service.RemoveSaved(id);
+            Check(File.ReadAllText(auth) == b && service.ListAccounts().Single().IsActive &&
+                Directory.GetFiles(vault, id + ".*", SearchOption.AllDirectories).Length == 0, "profile removal leaked or removed active data");
+            Console.WriteLine("PASS encrypted account labels, clearing, active guard and permanent local archive removal");
+        }
+
+        private static void TestDesktopRestart()
+        {
+            var calls = new List<string>();
+            Func<bool> close = () => { calls.Add("close"); return true; };
+            Action wait = () => calls.Add("wait");
+            Action apply = () => calls.Add("apply");
+            Action launch = () => calls.Add("launch");
+            Action fail = () => { throw new InvalidOperationException("blocked"); };
+            CodexDesktopRestart.Execute(close, wait, apply, launch);
+            Check(string.Join(",", calls) == "close,wait,apply,launch", "restart order");
+            calls.Clear();
+            Reject(() => CodexDesktopRestart.Execute(close, fail, apply, launch));
+            Check(string.Join(",", calls) == "close,launch", "busy CLI still switched");
+            calls.Clear();
+            Reject(() => CodexDesktopRestart.Execute(close, wait, fail, launch));
+            Check(string.Join(",", calls) == "close,wait,launch", "failed switch did not restore desktop");
+            calls.Clear();
+            Reject(() => CodexDesktopRestart.Execute(() => false, fail, apply, launch));
+            Check(calls.Count == 0, "unrelated client restarted");
+            calls.Clear();
+            Reject(() => CodexDesktopRestart.Execute(() => false, wait, apply, fail));
+            Check(string.Join(",", calls) == "wait,apply", "launch failure repeated switch");
+            Console.WriteLine("PASS desktop restart sequencing, busy CLI, recovery and launch failure (injected clients)");
         }
 
         private static void TestReplaceContention(string root)

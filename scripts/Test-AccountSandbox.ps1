@@ -117,6 +117,12 @@ try {
 
     $before = Read-OfficialSandboxConfig
     if ($before -ne 'on-request/read-only/elevated') { throw 'Unexpected initial sandbox configuration.' }
+    $health = $profiles.CheckHealth($null, $null)
+    if (!$health.Contains('read-only / elevated') -or !$health.Contains('API key') -or
+        (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash -ne $configHash) {
+        throw 'The read-only health check could not identify the effective sandbox and credential kind.'
+    }
+    Write-Output 'PASS read-only health check with official CLI and missing setup marker'
     # Seed only the synthetic home. Compare owner and DACL, including inheritance flags.
     $sandboxAcls = @{}
     $sections = [Security.AccessControl.AccessControlSections]'Owner, Access'

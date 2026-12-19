@@ -96,6 +96,11 @@
     </Compile>
     <Compile Include="AppServerClient.cs" />
     <Compile Include="AccountProfileService.cs" />
+    <Compile Include="AccountProfileService.Management.cs" />
+    <Compile Include="AccountProfileService.Quota.cs" />
+    <Compile Include="CodexDesktopRestart.cs" />
+    <Compile Include="ReleaseUpdater.cs" />
+    <Compile Include="MainWindow.Updates.cs" />
     <Compile Include="AccountProfileService.Pets.cs" />
     <Compile Include="AccountsPanel.xaml.cs">
       <DependentUpon>AccountsPanel.xaml</DependentUpon>

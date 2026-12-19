@@ -43,6 +43,7 @@ namespace CodexUsageMonitor
             Windows = new List<RateWindow>();
         }
 
+        public string ProfileId { get; set; }
         public string PlanType { get; set; }
         public string CreditsBalance { get; set; }
         public bool? HasCredits { get; set; }
@@ -75,6 +76,8 @@ namespace CodexUsageMonitor
         }
 
         public string Message { get; private set; }
+        public string ProfileId { get; internal set; }
+        public bool LoginRequired { get; internal set; }
         public bool IsConnected { get; private set; }
         public bool IsStale { get; private set; }
     }

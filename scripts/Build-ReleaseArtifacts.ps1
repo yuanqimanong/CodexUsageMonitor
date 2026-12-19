@@ -218,11 +218,26 @@ function New-ZipFromDirectory
         throw "Refusing to overwrite an existing archive: $Destination"
     }
 
-    [System.IO.Compression.ZipFile]::CreateFromDirectory(
-        $SourceDirectory,
-        $Destination,
-        [System.IO.Compression.CompressionLevel]::Optimal,
-        $false)
+    # Windows PowerShell can emit backslashes from CreateFromDirectory.
+    # Plugin readers look up exact ZIP names such as .codex-plugin/plugin.json.
+    $prefix = [IO.Path]::GetFullPath($SourceDirectory).TrimEnd('\') + '\'
+    $archive = [IO.Compression.ZipFile]::Open(
+        $Destination, [IO.Compression.ZipArchiveMode]::Create)
+    try
+    {
+        $files = Get-ChildItem -LiteralPath $prefix -Recurse -Force -File |
+            Sort-Object FullName
+        foreach ($file in $files)
+        {
+            $entry = $file.FullName.Substring($prefix.Length).Replace('\', '/')
+            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, $file.FullName, $entry, [IO.Compression.CompressionLevel]::Optimal)
+        }
+    }
+    finally
+    {
+        $archive.Dispose()
+    }
 }
 
 function Get-ZipFileEntries
@@ -238,7 +253,10 @@ function Get-ZipFileEntries
         return @(
             $archive.Entries |
                 Where-Object { -not $_.FullName.EndsWith('/') } |
-                ForEach-Object { $_.FullName.Replace('\', '/') })
+                ForEach-Object {
+                    if ($_.FullName.Contains('\')) { throw 'ZIP paths must use forward slashes.' }
+                    $_.FullName
+                })
     }
     finally
     {
@@ -296,7 +314,7 @@ if (-not $PSCmdlet.ShouldProcess(
     return
 }
 
-$null = Add-Type -AssemblyName System.IO.Compression.FileSystem `
+$null = Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem `
     -PassThru
 
 New-Item -ItemType Directory -Force -Path $outputBase | Out-Null
@@ -396,7 +414,7 @@ foreach ($requiredEntry in @(
     'assets/CodexUsageMonitor.exe'
 ))
 {
-    if ($pluginEntries -notcontains $requiredEntry)
+    if ($pluginEntries -cnotcontains $requiredEntry)
     {
         throw "The plugin archive is missing: $requiredEntry"
     }

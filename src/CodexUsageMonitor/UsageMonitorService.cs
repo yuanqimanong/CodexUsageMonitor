@@ -21,6 +21,7 @@ namespace CodexUsageMonitor
         private bool paused;
         private bool disposed;
         private string credentialRevision;
+        private string activeProfileId;
         private long authWriteTime;
         private long configWriteTime;
         private DateTime verifyIdentityBy;
@@ -136,6 +137,7 @@ namespace CodexUsageMonitor
                     verifyIdentityBy = DateTime.UtcNow.AddSeconds(identity == "unavailable" ? 2 : 15);
                     bool changed = credentialRevision != null && credentialRevision != revision;
                     credentialRevision = revision;
+                    activeProfileId = identity.StartsWith("chatgpt-", StringComparison.Ordinal) ? identity : null;
                     if (changed) InvalidateLocked("账号登录已更新，正在读取额度…");
                     return accountId;
                 }
@@ -167,12 +169,12 @@ namespace CodexUsageMonitor
             ClearSnapshotLocked(message);
         }
 
-        private void ClearSnapshotLocked(string message)
+        private void ClearSnapshotLocked(string message, bool loginRequired = false)
         {
             generation++;
             lastSnapshot = null;
             PublishSnapshot(null, generation);
-            PublishStatus(message, false, false, generation);
+            PublishStatus(message, false, false, generation, loginRequired);
         }
 
         private void Run()
@@ -238,6 +240,7 @@ namespace CodexUsageMonitor
                                 break;
                             }
                             UsageSnapshot snapshot = RateLimitParser.Parse(response);
+                            snapshot.ProfileId = activeProfileId;
                             lastSnapshot = snapshot;
                             attempt = 0;
                             PublishSnapshot(snapshot, current);
@@ -261,10 +264,10 @@ namespace CodexUsageMonitor
                             string message = BuildFriendlyError(error, out loginRequired);
                             if (loginRequired && lastSnapshot != null)
                             {
-                                ClearSnapshotLocked(message);
+                                ClearSnapshotLocked(message, true);
                                 current = generation;
                             }
-                            else PublishStatus(message, false, lastSnapshot != null, current);
+                            else PublishStatus(message, false, lastSnapshot != null, current, loginRequired);
                             retryDelay = GetRetryDelaySeconds(++attempt);
                         }
                     }
@@ -302,7 +305,7 @@ namespace CodexUsageMonitor
             return baseDelay + random.Next(0, Math.Max(1, baseDelay / 4 + 1));
         }
 
-        private static string BuildFriendlyError(Exception error, out bool loginRequired)
+        internal static string BuildFriendlyError(Exception error, out bool loginRequired)
         {
             loginRequired = false;
             string message = error.Message ?? string.Empty;
@@ -346,11 +349,12 @@ namespace CodexUsageMonitor
             if (handler != null) handler(this, new UsageSnapshotEventArgs(snapshot, current));
         }
 
-        private void PublishStatus(string message, bool connected, bool stale, int current)
+        private void PublishStatus(string message, bool connected, bool stale, int current, bool loginRequired = false)
         {
             EventHandler<MonitorStatusEventArgs> handler = StatusChanged;
             if (handler != null)
-                handler(this, new MonitorStatusEventArgs(new MonitorStatus(message, connected, stale), current));
+                handler(this, new MonitorStatusEventArgs(new MonitorStatus(message, connected, stale)
+                    { ProfileId = activeProfileId, LoginRequired = loginRequired }, current));
         }
 
         public void Dispose()
