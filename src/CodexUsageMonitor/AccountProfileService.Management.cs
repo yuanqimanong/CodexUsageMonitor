@@ -32,7 +32,8 @@ namespace CodexUsageMonitor
                             Directory.Exists(Path.Combine(home, ".sandbox-bin")) ?
                             "elevated · 已找到设置标记" : "elevated · 设置标记或目录缺失，请检查 Windows 设置") :
                         sandbox == "unelevated" ? "unelevated" : "未指定或其他模式";
-                    results.Add("沙箱配置 " + policy + " / " + setup + "（未执行沙箱命令）");
+                    results.Add("沙箱配置 " + policy + " / " + setup);
+                    results.Add(client.ProbeWindowsSandbox());
                 }
             }
             catch (Exception)

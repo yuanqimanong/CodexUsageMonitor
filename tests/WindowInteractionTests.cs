@@ -371,9 +371,9 @@ internal static class WindowInteractionTests
         Pass("account label editor, active removal guard and quota action");
 
         // Drive a real row button with a synthetic switch delegate. No active credential file is changed.
-        Action<string> previous = panel.SwitchAccount;
+        var previous = panel.SwitchAccount;
         string selected = null;
-        panel.SwitchAccount = id => selected = id;
+        panel.SwitchAccount = (id, restart) => selected = id;
         try
         {
             Button reapply = (Button)panel.FindName("ReapplyButton");

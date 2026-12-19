@@ -202,6 +202,38 @@ namespace CodexUsageMonitor
             return Call("account/rateLimits/read", null, timeout);
         }
 
+        // Only ask the official Windows sandbox to echo a fixed marker. Never
+        // provision it, modify its permissions, or retry with a weaker policy.
+        public string ProbeWindowsSandbox()
+        {
+            try
+            {
+                var result = Call("windowsSandbox/readiness", null, TimeSpan.FromSeconds(5));
+                string state = JsonValue.GetString(result, "status");
+                if (state == "notConfigured") return "沙箱未设置，请在 Codex 完成 Windows 设置";
+                if (state == "updateRequired") return "沙箱需要更新，请在 Codex 检查 Windows 设置";
+                if (state != "ready") return "沙箱就绪状态未知";
+            }
+            catch (Exception) { return "无法读取沙箱就绪状态，请检查 CLI 版本"; }
+
+            const string marker = "CodexUsageMonitor-PROBE";
+            try
+            {
+                var reply = Call("command/exec", new
+                {
+                    command = new[] { Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d", "/c", "echo", marker },
+                    cwd = Path.GetTempPath(),
+                    timeoutMs = 6000,
+                    sandboxPolicy = new { type = "readOnly", networkAccess = false }
+                }, TimeSpan.FromSeconds(10));
+                if (JsonValue.GetInt32(reply, "exitCode") == 0 &&
+                    (JsonValue.GetString(reply, "stdout") ?? "").Trim() == marker)
+                    return "沙箱就绪，回显通过";
+            }
+            catch (Exception) { } // Do not display RPC errors containing local paths.
+            return "沙箱就绪，但只读回显失败，请在 Codex 检查 Windows 设置";
+        }
+
         public string ReadCredentialStore()
         {
             return CredentialStore(ReadConfiguration());

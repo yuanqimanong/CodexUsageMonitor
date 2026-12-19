@@ -27,6 +27,7 @@ namespace CodexUsageMonitor
                 CheckMalformedResponses();
                 CheckFinalResponseBeforeExit(home);
                 CheckSavedQuota(home);
+                CheckSwitchProtection(home);
                 CheckAlerts();
                 Run(home);
                 Console.WriteLine("PASS response ownership, mismatch backoff, missing owner, personal/no-window quota, malformed responses, late replies, final reply before EOF, offline cache, revoked login, recovery, profile switch, API key, keyring and logout");
@@ -130,11 +131,44 @@ namespace CodexUsageMonitor
                 if (reading.ProfileId != id || reading.MostConstrainedWindow.RemainingPercent != 72 ||
                     File.ReadAllText(path) != original || Directory.GetDirectories(vault, "login-*", SearchOption.AllDirectories).Length != 0)
                     throw new Exception("Lost rotated login, changed active credentials or retained temporary login");
-                accounts.Switch(id);
+                string report = accounts.SwitchChecked(id, false);
+                if (!report.Contains("登录已核对") || !report.Contains("沙箱配置未变") ||
+                    !report.Contains("回显通过") || !report.Contains("宠物已核对") || !report.Contains("额度已读取"))
+                    throw new Exception("Switch verification failed: " + report);
                 if (!File.ReadAllText(path).Contains("fixture-renewed")) throw new Exception("Switch lost renewed credential");
             }
             finally { Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", null); }
             Console.WriteLine("PASS inactive quota isolation, rotation on RPC failure, owner mismatch, cleanup and next switch");
+        }
+
+        private static void CheckSwitchProtection(string home)
+        {
+            var read = new SessionReadResult { Sessions = new List<RunningSession>() };
+            AccountProfileService.RequireIdle(read);
+            foreach (string state in new[] { "busy", "unreadable", "missing" })
+            {
+                read.Sessions.Clear();
+                if (state == "busy") read.Sessions.Add(new RunningSession());
+                read.UnreadableSession = state == "unreadable";
+                read.Error = state == "missing" ? "missing" : null;
+                try { AccountProfileService.RequireIdle(read); }
+                catch (InvalidOperationException) { continue; }
+                throw new Exception("Restart allowed with " + state + " sessions.");
+            }
+            using (var client = new AppServerClient())
+            {
+                client.Start(home);
+                string probe = Path.Combine(home, "probe-mode");
+                try
+                {
+                    File.WriteAllText(probe, "updateRequired");
+                    if (!client.ProbeWindowsSandbox().Contains("需要更新")) throw new Exception("Readiness ignored.");
+                    File.WriteAllText(probe, "wrong-marker");
+                    if (!client.ProbeWindowsSandbox().Contains("回显失败")) throw new Exception("Invalid echo accepted.");
+                }
+                finally { File.Delete(probe); }
+            }
+            Console.WriteLine("PASS restart guard, login, sandbox readiness and read-only echo, pet and quota readback");
         }
 
         private static void CheckAlerts()
@@ -363,6 +397,23 @@ namespace CodexUsageMonitor
                         var layer = new { name = new { type = "user", file = pathToConfig }, version = "quota-fixture-v1", config = new { } };
                         Console.WriteLine(Json.Serialize(new { id = id, result = new {
                             config = new { cli_auth_credentials_store = store }, layers = new[] { layer } } }));
+                    }
+                    else if (Equals(request["method"], "windowsSandbox/readiness"))
+                    {
+                        string mode = Path.Combine(home, "probe-mode");
+                        string status = File.Exists(mode) && File.ReadAllText(mode) == "updateRequired" ? "updateRequired" : "ready";
+                        Console.WriteLine(Json.Serialize(new { id = id, result = new { status = status } }));
+                    }
+                    else if (Equals(request["method"], "command/exec"))
+                    {
+                        var parameters = JsonValue.AsObject(request["params"]);
+                        var policy = JsonValue.AsObject(parameters["sandboxPolicy"]);
+                        var command = (System.Collections.IList)parameters["command"];
+                        if (!Equals(policy["networkAccess"], false) || !Equals(policy["type"], "readOnly") ||
+                            command.Count != 5 || !Equals(command[3], "echo") || !Equals(command[4], "CodexUsageMonitor-PROBE"))
+                            throw new Exception("Unsafe probe parameters.");
+                        string marker = File.Exists(Path.Combine(home, "probe-mode")) ? "wrong" : "CodexUsageMonitor-PROBE\r\n";
+                        Console.WriteLine(Json.Serialize(new { id = id, result = new { exitCode = 0, stdout = marker } }));
                     }
                     else if (Equals(request["method"], "account/rateLimits/read"))
                     {

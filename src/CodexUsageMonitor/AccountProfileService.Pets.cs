@@ -175,7 +175,13 @@ namespace CodexUsageMonitor
                             var config = client.ReadDesktopPetConfig();
                             // A different local choice made since the switch takes precedence.
                             if (config.Selection == before)
+                            {
                                 client.WriteDesktopPetSelection(config, after);
+                                if (client.ReadDesktopPetConfig().Selection != after)
+                                    throw new InvalidOperationException("宠物配置写入后未生效。");
+                            }
+                            else
+                                after = config.Selection;
                         }
                     }
                     WritePetRecord(AppliedPetPath, new Dictionary<string, string>

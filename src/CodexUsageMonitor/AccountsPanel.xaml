@@ -67,7 +67,7 @@
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <TextBlock x:Name="SavedCount" Text="其他账号" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="12"/>
             <Button x:Name="HealthButton" Grid.Column="1" Content="健康检查" Style="{StaticResource AccountButton}"
-                    Margin="0,0,4,0" Click="Health_Click" ToolTip="检查登录状态、账号存档和 Windows 沙箱配置"/>
+                    Margin="0,0,4,0" Click="Health_Click" ToolTip="检查登录、存档、Windows 沙箱就绪状态并执行只读回显"/>
             <Button x:Name="QuotaButton" Grid.Column="2" Content="刷新额度" Style="{StaticResource AccountButton}"
                     Margin="0,0,6,0" Click="Quota_Click" ToolTip="在独立临时目录逐个读取其他 ChatGPT 账号的额度"/>
             <Button x:Name="LoginButton" Content="登录新账号" Grid.Column="3" Style="{StaticResource LoginAction}"

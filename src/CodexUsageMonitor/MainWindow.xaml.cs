@@ -89,19 +89,10 @@ namespace CodexUsageMonitor
             service = new UsageMonitorService();
             service.SnapshotChanged += Service_SnapshotChanged;
             service.StatusChanged += Service_StatusChanged;
-            AccountsView.SwitchAccount = id =>
+            AccountsView.SwitchAccount = (id, restart) =>
             {
                 using (service.PauseForAccountSwitch())
-                    new AccountProfileService().Switch(id);
-            };
-            AccountsView.RestartAccount = id =>
-            {
-                using (service.PauseForAccountSwitch())
-                {
-                    var profiles = new AccountProfileService();
-                    profiles.ValidateSwitchTarget(id);
-                    CodexDesktopRestart.Switch(() => profiles.Switch(id));
-                }
+                    return new AccountProfileService().SwitchChecked(id, restart);
             };
             AccountsView.RefreshLiveQuota = service.Refresh;
 
