@@ -67,6 +67,10 @@
       <SubType>Designer</SubType>
     </ApplicationDefinition>
     <Page Include="ApplicationResources.xaml" />
+    <Page Include="AboutWindow.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
     <Page Include="MainWindow.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
@@ -100,7 +104,9 @@
     <Compile Include="AccountProfileService.Quota.cs" />
     <Compile Include="CodexDesktopRestart.cs" />
     <Compile Include="ReleaseUpdater.cs" />
-    <Compile Include="MainWindow.Updates.cs" />
+    <Compile Include="AboutWindow.xaml.cs">
+      <DependentUpon>AboutWindow.xaml</DependentUpon>
+    </Compile>
     <Compile Include="AccountProfileService.Pets.cs" />
     <Compile Include="AccountsPanel.xaml.cs">
       <DependentUpon>AccountsPanel.xaml</DependentUpon>

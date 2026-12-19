@@ -62,6 +62,9 @@ internal static class WindowInteractionTests
             CheckCardScrolling(window);
             CheckDockActions(window);
             CheckMonitorDpi(window);
+            // Opening About again explicitly activates its HWND. Keep that
+            // interaction separate from the non-activating startup scenarios.
+            CheckAboutFromTray(window, fixture);
             Console.WriteLine("PASS " + checks + " window regression checks");
             return 0;
         }
@@ -75,6 +78,76 @@ internal static class WindowInteractionTests
             if (window != null) window.PrepareForExit();
             if (Directory.Exists(fixture)) Directory.Delete(fixture, true);
         }
+    }
+
+    private sealed class OfflineUpdates : System.Net.IWebRequestCreate
+    {
+        public int Requests;
+
+        public System.Net.WebRequest Create(Uri uri)
+        {
+            Interlocked.Increment(ref Requests);
+            throw new System.Net.WebException("Offline fixture");
+        }
+    }
+
+    private static void CheckAboutFromTray(MainWindow window, string fixture)
+    {
+        var offline = new OfflineUpdates();
+        Require(System.Net.WebRequest.RegisterPrefix("https://api.github.com/", offline), "Cannot isolate update requests");
+        var tray = (Forms.NotifyIcon)Field(window, "trayIcon").GetValue(window);
+        var items = tray.ContextMenuStrip.Items;
+        var about = items[items.Count - 2];
+        Require(about.Text == "关于" && items[items.Count - 1].Text == "退出", "About directly above Exit");
+        foreach (Forms.ToolStripItem item in items)
+            Require(!item.Text.Contains("更新") && !item.Text.Contains("升级"), "Unexpected tray update action");
+
+        var assembly = typeof(MainWindow).Assembly;
+        var aboutType = assembly.GetType("CodexUsageMonitor.AboutWindow", true);
+        var style = new Style(aboutType);
+        style.Setters.Add(new Setter(Window.ShowActivatedProperty, false));
+        style.Setters.Add(new Setter(Window.ShowInTaskbarProperty, false));
+        style.Setters.Add(new Setter(UIElement.OpacityProperty, 0.0));
+        Application.Current.Resources.Add(aboutType, style);
+        try
+        {
+            about.PerformClick();
+            Pump();
+            var dialog = (Window)Field(window, "aboutWindow").GetValue(window);
+            Require(dialog != null && dialog.IsVisible && !window.IsVisible, "About must work with the monitor hidden");
+            string version = "v" + assembly.GetName().Version.ToString(3);
+            Require(((TextBlock)dialog.FindName("VersionText")).Text == version &&
+                ((TextBlock)window.FindName("VersionText")).Text == version, "About and quota versions differ from the EXE");
+            about.PerformClick();
+            Pump();
+            Require(Field(window, "aboutWindow").GetValue(window) == dialog && offline.Requests == 0,
+                "Reopening About duplicated the dialog or started an update check");
+            Button update = (Button)dialog.FindName("UpdateButton");
+            Require(Equals(update.Content, "更新升级"), "Manual update button is missing");
+            RaiseClick(update);
+            PumpUntil(() => update.IsEnabled);
+            Require(offline.Requests == 1 && ((TextBlock)dialog.FindName("UpdateStatus")).Visibility == Visibility.Visible,
+                "An offline manual query should report failure and allow retry");
+            dialog.Close();
+            Pump();
+            Require(Field(window, "aboutWindow").GetValue(window) == null && !window.IsVisible,
+                "Closing About changed visibility or left a closed window cached");
+            Pass("tray About, version consistency, manual-only update, offline retry and close");
+        }
+        finally { Application.Current.Resources.Remove(aboutType); }
+
+        // An enabled setting from 2.2.0 must not reset unrelated preferences.
+        string path = Path.Combine(fixture, "settings.json");
+        File.WriteAllText(path, "{\"CheckUpdates\":true,\"LastUpdateCheckUtcTicks\":123,\"ActiveTab\":\"Accounts\",\"TopMost\":true}");
+        object store = Field(window, "settingsStore").GetValue(window);
+        object settings = store.GetType().GetMethod("Load").Invoke(store, null);
+        Require((string)settings.GetType().GetProperty("ActiveTab").GetValue(settings, null) == "Accounts",
+            "Loading legacy update settings reset other preferences");
+        store.GetType().GetMethod("Save").Invoke(store, new[] { settings });
+        string saved = File.ReadAllText(path);
+        Require(!saved.Contains("CheckUpdates") && !saved.Contains("LastUpdateCheckUtcTicks"),
+            "Obsolete automatic check settings persisted");
+        Pass("legacy settings retain the selected tab and discard automatic checks");
     }
 
     private static void CheckStartupPresentation(string fixture, string savedEdge, bool snapEnabled,
