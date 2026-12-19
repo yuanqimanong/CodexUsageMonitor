@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 
@@ -202,7 +203,14 @@ namespace CodexUsageMonitor
             return Call("account/rateLimits/read", null, timeout);
         }
 
-        public const string SandboxProbePassed = "沙箱就绪，回显通过";
+        // A standalone CLI can use a different runner from the Store desktop.
+        // In particular, a desktop restart happens after switch verification.
+        public const string SandboxProbePassed = "CLI 只读回显通过，桌面端未验证";
+
+        internal static bool? PreferMxc(IDictionary<string, object> config)
+        {
+            return JsonValue.GetBoolean(JsonValue.AsObject(JsonValue.Get(config, "features")), "prefer_mxc");
+        }
 
         // Only ask the official Windows sandbox to echo a fixed marker. Never
         // provision it, modify its permissions, or retry with a weaker policy.
@@ -212,11 +220,11 @@ namespace CodexUsageMonitor
             {
                 var result = Call("windowsSandbox/readiness", null, TimeSpan.FromSeconds(5));
                 string state = JsonValue.GetString(result, "status");
-                if (state == "notConfigured") return "沙箱未设置，请在 Codex 完成 Windows 设置";
-                if (state == "updateRequired") return "沙箱需要更新，请在 Codex 检查 Windows 设置";
-                if (state != "ready") return "沙箱就绪状态未知";
+                if (state == "notConfigured") return "CLI 沙箱未设置，请在 Codex 完成 Windows 设置";
+                if (state == "updateRequired") return "CLI 沙箱需要更新，请在 Codex 检查 Windows 设置";
+                if (state != "ready") return "CLI 沙箱就绪状态未知";
             }
-            catch (Exception) { return "无法读取沙箱就绪状态，请检查 CLI 版本"; }
+            catch (Exception) { return "无法读取 CLI 沙箱就绪状态，请检查 CLI 版本"; }
 
             const string marker = "CodexUsageMonitor-PROBE";
             try
@@ -232,8 +240,16 @@ namespace CodexUsageMonitor
                     (JsonValue.GetString(reply, "stdout") ?? "").Trim() == marker)
                     return SandboxProbePassed;
             }
-            catch (Exception) { } // Do not display RPC errors containing local paths.
-            return "沙箱就绪，但只读回显失败，请在 Codex 检查 Windows 设置";
+            catch (InvalidOperationException error)
+            {
+                // Whitelist the Windows error number. RPC text can contain paths or credentials.
+                Match failure = Regex.Match(error.Message, @"\bCreateProcessWithLogonW failed:\s*(3|1920)\b");
+                if (failure.Success)
+                    return "CLI 只读回显失败（Windows 错误 " + failure.Groups[1].Value +
+                        "），请检查 Codex 沙箱启动路径和应用包注册";
+            }
+            catch (Exception) { }
+            return "CLI 只读回显失败，请在 Codex 检查 Windows 设置";
         }
 
         public string ReadCredentialStore()

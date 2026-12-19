@@ -1,6 +1,6 @@
 {
   "name": "codex-usage-monitor",
-  "version": "2.4.0",
+  "version": "3.0.0",
   "description": "A lightweight Windows panel for Codex quota, local chat speed and Token usage.",
   "author": {
     "name": "Codex Usage Monitor contributors"
