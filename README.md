@@ -1,178 +1,85 @@
-# Codex Usage Monitor
+<p align="center">
+  <img src="src/CodexUsageMonitor/Assets/CodexUsageMonitor-256.png" width="88" height="88" alt="Codex Usage Monitor 图标">
+</p>
 
-一个放在屏幕边缘的 Codex 小面板。平时收成贴边半圆，鼠标移上去就展开。你可以切换本机 Codex 账号、查看当前账号的剩余额度，也可以查看运行中的会话及其 Token 速度。
+<h1 align="center">Codex Usage Monitor</h1>
 
-适用于 **Windows 10 / 11 x64**。电脑上需要已经安装并使用过 Codex，查看额度时还需要登录 Codex Desktop。
+<p align="center">鼠标移到屏幕边缘，查看 Codex 剩余额度、切换账号、跟踪正在运行的会话。</p>
 
-## 能看什么
+<p align="center">
+  <strong>Windows 10 / 11 x64</strong> ·
+  <a href="https://github.com/yuanqimanong/CodexUsageMonitor/releases/tag/v3.0.0">v3.0.0 发布说明</a> ·
+  <a href="https://github.com/yuanqimanong/CodexUsageMonitor/tree/v3.0.0">源码标签</a> ·
+  <a href="docs/USAGE.md">使用指南</a>
+</p>
 
-- **额度** — 剩余百分比、限额窗口和重置倒计时。
-- **账号** — 比较多账号额度、编辑备注、检查登录和沙箱配置，切换后可自动重启桌面应用。
-- **会话卡片** — 每个运行中的会话占一张卡，名称、模型、状态和 Token/s 直接显示。5 条以内随数量调整高度，超过 5 条时上下滚动。屏幕高度不足时也可滚动查看。
-- **Token** — 每张卡平铺输入、缓存输入、输出和思考输出的累计数字。
-- **桌面操作** — 四边吸附、悬停展开、保持展开、系统托盘、置顶和开机启动。
-- **三种外观** — 黑白极简、雾灰、赛博朋克，均采用不透明底色。
+## 下载与启动
 
-## 下载并启动
+已安装并登录 Codex Desktop 的用户，下载 **[Windows x64 单文件 EXE](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.0.0/CodexUsageMonitor.exe)**，核对校验值后双击运行。无需管理员权限、Python 或额外的 API Key。EXE 未签名，[查看校验步骤](docs/USAGE.md#下载校验)。
 
-1. 到 [下载页](https://github.com/yuanqimanong/CodexUsageMonitor/releases/latest)，下载 `CodexUsageMonitor-windows-x64.zip` 并完整解压。
-2. 核对包内 `SHA256SUMS.txt` 中的校验值，确认下载完整。
-3. 双击 `CodexUsageMonitor.exe`，面板会出现在屏幕边缘。
-4. 鼠标移到半圆上，点击“会话”，正在运行的会话会自动出现。
+[**Releases**](https://github.com/yuanqimanong/CodexUsageMonitor/releases) · [便携 ZIP](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.0.0/CodexUsageMonitor-windows-x64.zip) · [Codex 插件](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.0.0/codex-usage-monitor-plugin.zip) · [SHA256SUMS.txt](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.0.0/SHA256SUMS.txt)
 
-程序无需管理员权限、Python 或 API Key。Windows 10 / 11 通常已包含所需的 .NET Framework 4.x。Windows on ARM 的 x64 模拟运行尚未验证。
+- **首次使用**　将鼠标移到屏幕边缘的半圆上展开面板。看不到半圆时，双击系统托盘图标。
+- **已有安装**　右键托盘图标，打开 **关于 → 更新升级**。程序只在点击按钮时检查更新。
+
+## Windows 沙箱设置
+
+> [!IMPORTANT]
+> 切换账号或重启 Codex 后，如果命令启动时报 Windows 错误 `3` 或 `1920`，请先查看 [官方 Windows 沙箱指南（中文）](https://learn.chatgpt.com/zh-Hans/docs/windows/windows-sandbox)。
+>
+> 设备支持 MXC 且策略允许时，可在 `config.toml` 的 `[features]` 段设置 **`prefer_mxc = true`**，保留现有回退配置。监视器不会自动修改这些设置。
 
 <details>
-<summary>如何核对下载文件</summary>
+<summary>如何测试 MXC、配置回退并验证桌面端</summary>
 
-在解压后的文件夹打开 PowerShell，运行以下命令。将结果与 `SHA256SUMS.txt` 中 `CodexUsageMonitor.exe` 对应的值比较，一致后再运行。
+个人账号在兼容设备上通常已自动优先使用 MXC。桌面端命令运行正常时，无需手动修改。
+
+**1. 测试兼容性。** 在项目目录打开 PowerShell，使用 Codex CLI 0.162.0 或更高版本执行下列命令。这次测试不会更改已保存的配置。
 
 ```powershell
-Get-FileHash .\CodexUsageMonitor.exe -Algorithm SHA256
+codex -c windows.sandbox=mxc sandbox --include-managed-config --permission-profile :workspace -- cmd.exe /d /c echo MXC_OK
+$LASTEXITCODE
 ```
 
-部分发布版本没有代码签名，Windows SmartScreen 可能显示提示。请确认下载来源和校验值，再决定是否运行。
+**2. 设置偏好。** 输出 `MXC_OK` 且退出码为 `0` 后，如需手动启用，请先备份 Codex 配置文件。默认路径为 `$HOME\.codex\config.toml`，设置过 `CODEX_HOME` 时使用 `$env:CODEX_HOME\config.toml`。
+
+只需在已有的 `[features]` 段中添加或修改 `prefer_mxc`。下面以 `elevated` 为回退示例，已有同名段或键时请勿重复添加。
+
+```toml
+[features]
+prefer_mxc = true
+
+[windows]
+sandbox = "elevated"
+```
+
+测试失败时保留原配置，按官方文档检查设备支持和组织策略。
+
+**3. 验证桌面端。** 保存工作，完全退出并重新打开 Codex。在新对话中让 Codex 用普通权限执行 `Get-Location`。「健康检查」中的只读回显只验证独立 CLI，桌面端需要单独验证。要回退时，恢复改动前的配置并重新打开 Codex。
 
 </details>
 
-## 悬浮窗怎么用
+## 面板功能
 
-| 操作 | 效果 |
+| 页面 | 可以做什么 |
 | --- | --- |
-| 拖动面板顶部到屏幕边缘，松开鼠标 | 立即吸附并缩成贴边半圆 |
-| 鼠标停在半圆上 | 短暂停留后展开，也可双击展开 |
-| 鼠标移出面板 | 稍候自动收起 |
-| 点击顶部的 `◇` | 保持展开，再点一次恢复自动收起 |
-| 点击 `◈`，或右键半圆选择“切换皮肤” | 依次切换三种外观 |
-| 点击 `◁` | 立即收起到边缘 |
-| 拖住半圆向屏幕内移动 | 脱离吸附，恢复完整面板 |
-| 点击 `×` | 隐藏到系统托盘 |
-| 双击托盘图标 | 显示面板 |
-| 右键托盘图标 | 刷新、置顶、切换主题、开关吸附或开机启动，也可查看关于信息或退出程序 |
+| **额度** | 查看 5 小时、每周或个人额度的剩余比例和重置时间。可开启近 7 天趋势、低额度提醒和恢复提醒。 |
+| **会话** | 查看运行中的会话名称、模型、状态、Token/s，以及输入、缓存输入、输出和思考用量。 |
+| **账号** | 比较多个账号的额度，添加备注、检查登录和沙箱配置，切换时恢复各自的桌面宠物。 |
 
-面板会记住上次的页面、位置和主题。完全退出请使用托盘菜单中的“退出”。
+## 切换账号
 
-同时开启“开机启动”和“屏幕边缘吸附”后，登录 Windows 就会看到贴边半圆，鼠标移上去即可展开。有停靠记录时会恢复原来的边和位置，首次默认靠右。关闭吸附时，开机启动仍收在托盘。
+1. 在 **账号** 页确认当前邮箱，点击 **保存当前**。
+2. 点击 **登录新账号**，按官方浏览器提示登录。新账号会加入列表，当前登录保持不变。
+3. 点击 **刷新额度** 比较各账号。保存工作、结束运行中的任务并退出其他 Codex CLI。
+4. Microsoft Store 版可点 **切换并重启**。也可以先完全退出 Codex，点 **切换**，再打开 Codex。
 
-三个页面宽度相同，切换时只调整高度。拖到不同缩放比例的显示器后，面板和文字会一起调整大小，收起后仍是贴边半圆。
+切换前会核对目标登录，验证失败时保留当前账号。切换后旧额度会清空，收到新账号的读数后再显示。账号管理需要 `file` 凭据存储，存档由当前 Windows 用户的 DPAPI 加密。分享截图前请遮挡邮箱和会话名称。
 
-## 多账号怎么用
+## 相关文档
 
-1. 打开 **账号** 页，核对当前账号的完整邮箱，点击 **保存当前** 建立本地加密存档。其他账号使用脱敏邮箱和短标识区分。
-2. 点击 **登录新账号**，在官方打开的浏览器中登录另一个账号。完成后它会出现在“其他账号”中，当前账号仍可继续使用。
-3. 先保存工作、结束任务并退出 Codex CLI。Microsoft Store 桌面版可点 **切换并重启**，确认后监视器会请求客户端正常退出，切换登录再重新打开。若客户端仍驻留托盘或有其他 CLI 运行，切换会中止。也可以自行退出桌面应用，点 **切换**，成功后重新打开 Codex。
+- [使用指南](docs/USAGE.md) · 吸附与开机启动、额度提醒、账号恢复、插件安装、回退与卸载
+- [隐私说明](docs/PRIVACY.md) · [安全反馈](SECURITY.md) · [Windows 兼容性](docs/WINDOWS-COMPATIBILITY.md)
+- [参与开发](CONTRIBUTING.md) · [构建与发布](docs/RELEASE-PROCESS.md) · [MIT 许可证](LICENSE)
 
-切换到其他 ChatGPT 账号前，监视器会先在线核对正常存档的额度。验证失败会保留当前登录。目标登录失效时，在 **登录新账号** 中重新登录该账号。恢复损坏存档的备份时，请自行退出客户端后使用普通切换。
-
-**切换并重启** 还会在预检前和关闭客户端前检查会话。检测到运行中的主会话或无法确认会话清单时保留客户端。会话判断依赖本机日志的最近活动，可能漏掉长时间没有新记录的任务。请先保存工作。
-
-**健康检查** 会核对登录文件、最近的在线额度状态、存档和沙箱配置。切换后还会核对登录归属、额度响应、宠物选择和沙箱设置（含 MXC 偏好）。监视器仅通过独立的官方 CLI 执行禁网的只读回显，不启动模型对话，不提权或重设权限。
-
-**桌面端出现 Windows 错误 3 或 1920 时**，即使 CLI 回显通过，也请在 Codex 桌面端的新对话里用普通权限运行 `Get-Location`。如果在启动命令前就报 `CreateProcessWithLogonW` 错误，可在 Windows 事件查看器的 AppXDeployment-Server 日志中核对 Codex 沙箱用户的应用包注册情况。支持 MXC 的设备可按 [官方 Windows 沙箱文档](https://developers.openai.com/codex/windows/) 测试兼容性并选择优先使用 MXC。监视器不会自行更改沙箱设置。
-
-**刷新额度** 会按需逐个查询其他 ChatGPT 账号，按实际返回的 5 小时、周或个人额度显示剩余比例、重置时间及读取时间。其他账号读数只保留在内存。托盘可分别启停低额度提醒和额度恢复提醒。当前账号进入 20%、10%、5% 时触发低额度提醒。已耗尽的窗口实际读到恢复后才提醒一次，单纯到达重置时间不会触发。系统通知设置可能影响显示。
-
-**额度 → 额度趋势** 可单独为当前账号开启近七天记录，默认关闭。在本地日期内累计同一窗口、同一重置周期的剩余额度下降值，单位为百分点。跨日、跨重置及缺失样本不补算，无法替代账单。悬停可看末次读数。数据分账号在本机加密保存，停用并清空或移除存档时删除。切换账号会关闭旧图表。
-
-当前账号保存后可以添加 **备注**。其他账号点 **管理** 可改备注或移除本机登录存档。移除也会删除该账号的上一版凭据和本工具保存的宠物偏好，保留 Codex 本地会话和宠物文件。当前账号需切走后才能移除。
-
-切换时额度面板、贴边半圆和托盘会先清空旧值，收到新账号的额度后再显示。通过其他客户端更换文件登录，监视器也会检测到变化。API key 登录没有 ChatGPT 订阅窗口。
-
-如果服务只返回个人额度，面板会显示个人额度的剩余比例。账号暂无额度窗口时显示 `--`。当文件登录和 CLI 都提供账号 ID 时，监视器会核对两者，遇到不一致会清空显示并重新连接。
-
-某个账号提示“主存档不可用”时，可以点击 **使用备份**。如果显示“需登录”，点击 **登录新账号** 重新登录该账号即可修复。如果它正是当前账号，也可以点击 **修复存档**。
-
-若当前登录文件格式损坏，可选择已保存的账号恢复或先登录新账号。切换前会加密保留原文件。文件被占用、读取受限或在切换期间变化时，监视器会中止替换。
-
-桌面宠物会随账号恢复。首次切换时，监视器会查找该账号和用户在 Codex 中上次选中的宠物。之后每个账号可以保留自己的选择，包括本地自定义宠物或默认样式。账号的收藏仍由 Codex 管理。如果已经切好账号、但提示宠物尚未恢复，关闭 Codex，然后在监视器的账号页点击 **重新应用**。
-
-账号页支持 Codex 的 `file` 凭据存储。已显式配置 `keyring`、`auto` 或 `ephemeral` 时，账号页会提示存储方式不兼容。新账号登录使用临时目录，切换时写入原 `CODEX_HOME` 的 `auth.json`。需要恢复宠物时，监视器通过官方配置接口更新 `desktop.selected-avatar-id`。现有沙盘配置、项目和本地会话继续沿用。
-
-## 会话卡片怎么看
-
-每张卡对应一条正在运行的主会话。名称与 Codex 侧栏一致，重命名后会随刷新更新。顶部还显示模型、运行状态，以及最近一次模型调用的 **Token/s**。下方直接显示四类 Token 的会话累计值。
-
-| 数字 | 含义 |
-| --- | --- |
-| 输入 | 发给模型的输入 Token，含缓存输入 |
-| 缓存输入 | 输入中命中缓存的部分 |
-| 输出 | 模型生成的 Token，含思考输出 |
-| 思考输出 | 输出中用于推理的部分 |
-
-`k` 表示千，`M` 表示百万，鼠标移到数字上可看完整值。合计只需把输入和输出相加。套餐剩余额度在“额度”页查看。
-
-**速度随已完成的模型调用更新。** 显示值是输出 Token 数除以本地日志中可识别的响应耗时，包含等待和思考，扣除可识别的工具执行时间。新会话尚未完成首次调用，或日志缺少时间边界时，显示 `—`。
-
-面板每 3 秒刷新一次，会话完成或中断后自动移除卡片。列表依据 Codex 当前会话清单，过滤已删除、已归档和后台审查会话。连续 5 分钟没有新记录的会话也会隐藏，长时间思考或运行工具的会话可能暂时消失，后续写入新记录时恢复。
-
-收起、隐藏或切回额度页后暂停读取会话数据。打开面板时只读近期日志，再跟随新增记录更新。
-
-## 没有出现会话怎么办
-
-默认读取环境变量 `CODEX_HOME`，未设置时使用当前用户的 `.codex` 目录。也可以点击“数据目录”，选择包含 `state_*.sqlite` 和 `sessions` 的 Codex 数据目录。
-
-| 现象 | 可以这样处理 |
-| --- | --- |
-| 显示“还没有正在运行的会话” | 在本机 Codex 中发一条消息，等待几秒 |
-| 提示读不到会话清单 | 检查数据目录及权限，再点击 `↻` |
-| 速度或某类 Token 显示 `—` | 等待一次模型调用完成，旧日志可能缺少对应字段 |
-| 额度一直在连接 | 检查 Codex Desktop 是否已安装并登录，稍后刷新 |
-| 面板收得太快 | 点击 `◇` 保持展开，或在托盘菜单关闭“屏幕边缘吸附” |
-
-目前读取本机 JSONL 日志。仅保存在云端的会话和压缩日志暂不支持。
-
-## 作为 Codex 插件使用
-
-从同一版本的下载页获取 `codex-usage-monitor-plugin.zip` 和 `Source code (zip)`。先解压 `Source code (zip)`，再把插件包的全部内容（包括隐藏目录 `.codex-plugin`）覆盖到其中的 `plugins/codex-usage-monitor` 目录。
-
-在外层包含隐藏目录 `.agents` 的目录中打开 PowerShell，运行以下命令。
-
-```powershell
-codex plugin marketplace add (Resolve-Path '.').Path
-codex plugin add codex-usage-monitor@codex-usage-monitor-local
-```
-
-安装或更新后，新建一个 Codex 聊天。你可以直接说“启动 Codex Usage Monitor”“查看运行状态”“停止 Codex Usage Monitor”或“启用开机启动”。
-
-运行中的会话显示在悬浮窗的“会话”页。插件负责启动和管理这个桌面面板。卸载插件可使用 Codex 的插件管理界面。
-
-## 更新、回退和卸载
-
-右键托盘图标，点击 **退出** 上方的 **关于** 即可查看当前版本。悬浮窗的 **额度** 页右下角也显示版本号。
-
-仅在「关于」窗口点击 **更新升级** 时，程序才会查询本项目的 GitHub Releases。同版本会核对本机 EXE 和发布版 SHA-256，发现差异仅提示，不会覆盖本地构建。有新版时，直接运行版在确认后下载 EXE，对照 GitHub 资产摘要和 `SHA256SUMS.txt` 验证 SHA-256，再核对程序集名称、版本并重启监视器。哈希校验不能代替代码签名。
-
-原位更新要求本机固定磁盘、可写目录和原文件名 `CodexUsageMonitor.exe`。上个版本会保留为同目录的 `CodexUsageMonitor.exe.*.bak`。若新版无法使用，退出监视器后将当前 EXE 移开，把所需备份改回原文件名即可。插件和脚本管理的安装请通过原安装方式更新。
-
-**直接运行版**可以先从托盘退出，再用新版 EXE 替换旧文件。保留旧版 EXE，遇到问题时退出新版并换回即可。界面设置保存在 `%LOCALAPPDATA%\CodexUsageMonitor\settings.json`。
-
-如果使用仓库附带的安装脚本，请在仓库目录中运行以下命令，并将路径换成已下载、校验过的 EXE。
-
-```powershell
-.\scripts\Install-CodexUsageMonitor.ps1 -SourceExecutable 'C:\Downloads\CodexUsageMonitor.exe' -Start
-```
-
-脚本默认安装到 `%LOCALAPPDATA%\Programs\CodexUsageMonitor`，升级时保存上一版。需要回退或卸载时，使用对应命令。
-
-```powershell
-# 回退到上一版并启动
-.\scripts\Rollback-CodexUsageMonitor.ps1 -Start
-
-# 卸载，保留设置
-.\scripts\Uninstall-CodexUsageMonitor.ps1
-
-# 卸载并删除本工具的设置、错误日志和回滚副本
-.\scripts\Uninstall-CodexUsageMonitor.ps1 -RemoveSettings
-```
-
-## 数据与隐私
-
-会话统计在本机完成。程序以只读方式打开 Codex 会话数据库，读取当前会话的名称、日志路径和模型，并跟随活跃会话的 JSONL 日志。解析会经过包含消息和工具内容的行，这些内容处理后即丢弃。统计只保存在内存中，界面偏好会写入本机设置文件。
-
-额度通过本机 `codex app-server` 获取，由 Codex 按正常流程连接服务。账号存档保存在 `%LOCALAPPDATA%\CodexUsageMonitor\Accounts`，由当前 Windows 用户的 DPAPI 加密。卸载保留这些存档。分享截图前，请留意账号标识和真实聊天名称。异常日志可能包含本机路径，提交问题前请检查。[隐私说明](docs/PRIVACY.md)
-
-## 致谢与许可
-
-会话面板的功能和统计呈现参考了 [Codex Pulse](https://github.com/Yamazzzx/codex-speed-panel) 与 [Agent Speed](https://github.com/zoefix/agent-speed)。
-
-本项目由社区维护，采用 MIT License，与 OpenAI 无隶属关系。[许可证](LICENSE)
+本项目由社区维护，与 OpenAI 无隶属关系。会话面板参考了 [Codex Pulse](https://github.com/Yamazzzx/codex-speed-panel) 和 [Agent Speed](https://github.com/zoefix/agent-speed)。
