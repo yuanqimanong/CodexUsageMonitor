@@ -69,10 +69,17 @@ namespace CodexUsageMonitor
 
         public static string GetActiveIdentity(out string accountId)
         {
+            string ignored;
+            return GetActiveIdentity(out accountId, out ignored);
+        }
+
+        internal static string GetActiveIdentity(out string accountId, out string plan)
+        {
             var service = new AccountProfileService();
             service.CheckFileStore();
             Credential current = ReadLive(service.AuthPath);
             accountId = current == null ? null : current.AccountId;
+            plan = current == null ? null : current.Info.Plan;
             return current == null ? string.Empty : current.Info.Id;
         }
 
@@ -302,25 +309,42 @@ namespace CodexUsageMonitor
 
         internal static void CheckClients()
         {
+            var clients = CurrentClients();
+            if (clients.Count != 0)
+                throw new InvalidOperationException(ClientHint(clients.First()));
+        }
+
+        internal static string ClientHint(KeyValuePair<int, string> client)
+        {
+            return client.Value == "ChatGPT"
+                ? "桌面进程 ChatGPT.exe（PID " + client.Key + "）仍在运行。请从托盘退出，或选择「切换并重启」。"
+                : "codex.exe（PID " + client.Key + "）仍在运行。请退出独立 CLI，并等待后台进程结束。";
+        }
+
+        internal static Dictionary<int, string> CurrentClients()
+        {
+            var clients = new Dictionary<int, string>();
             int session;
             using (Process self = Process.GetCurrentProcess()) session = self.SessionId;
             SecurityIdentifier currentUser;
             using (WindowsIdentity identity = WindowsIdentity.GetCurrent()) currentUser = identity.User;
             // The caller has already joined the monitor's own app-server.
-            foreach (string processName in new[] { "codex", "ChatGPT" })
+            foreach (string processName in new[] { "ChatGPT", "codex" })
             {
-                bool busy = false;
                 foreach (Process client in Process.GetProcessesByName(processName))
                 {
                     using (client)
                     {
-                        try { if (client.SessionId == session && IsUserProcess(client.Id, currentUser)) busy = true; }
+                        try
+                        {
+                            if (client.SessionId == session && IsUserProcess(client.Id, currentUser))
+                                clients[client.Id] = processName;
+                        }
                         catch (InvalidOperationException) { } // Already exited.
                     }
                 }
-                if (busy)
-                    throw new InvalidOperationException("请先退出当前 Windows 会话中的 Codex/ChatGPT 桌面应用和 Codex CLI，再切换账号。");
             }
+            return clients;
         }
 
         internal static bool IsUserProcess(int pid, SecurityIdentifier user)

@@ -8,16 +8,16 @@
 
 <p align="center">
   <strong>Windows 10 / 11 x64</strong> ·
-  <a href="https://github.com/yuanqimanong/CodexUsageMonitor/releases/tag/v3.1.0">v3.1.0 发布说明</a> ·
-  <a href="https://github.com/yuanqimanong/CodexUsageMonitor/tree/v3.1.0">源码标签</a> ·
+  <a href="https://github.com/yuanqimanong/CodexUsageMonitor/releases/tag/v3.2.0">v3.2.0 发布说明</a> ·
+  <a href="https://github.com/yuanqimanong/CodexUsageMonitor/tree/v3.2.0">源码标签</a> ·
   <a href="docs/USAGE.md">使用指南</a>
 </p>
 
 ## 下载与启动
 
-已安装并登录 Codex Desktop 的用户，下载 **[Windows x64 单文件 EXE](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.1.0/CodexUsageMonitor.exe)**，核对校验值后双击运行。无需管理员权限、Python 或额外的 API Key。EXE 未签名，[查看校验步骤](docs/USAGE.md#下载校验)。
+已安装并登录 Codex Desktop 的用户，下载 **[Windows x64 单文件 EXE](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.2.0/CodexUsageMonitor.exe)**，核对校验值后双击运行。无需管理员权限、Python 或额外的 API Key。EXE 未签名，[查看校验步骤](docs/USAGE.md#下载校验)。
 
-[**Releases**](https://github.com/yuanqimanong/CodexUsageMonitor/releases) · [便携 ZIP](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.1.0/CodexUsageMonitor-windows-x64.zip) · [Codex 插件](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.1.0/codex-usage-monitor-plugin.zip) · [SHA256SUMS.txt](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.1.0/SHA256SUMS.txt)
+[**Releases**](https://github.com/yuanqimanong/CodexUsageMonitor/releases) · [便携 ZIP](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.2.0/CodexUsageMonitor-windows-x64.zip) · [Codex 插件](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.2.0/codex-usage-monitor-plugin.zip) · [SHA256SUMS.txt](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.2.0/SHA256SUMS.txt)
 
 - **首次使用**　将鼠标移到屏幕边缘的半圆上展开面板。看不到半圆时，双击系统托盘图标。
 - **已有安装**　右键托盘图标，打开 **关于 → 更新升级**。程序只在点击按钮时检查更新。
@@ -63,16 +63,16 @@ sandbox = "elevated"
 
 | 页面 | 可以做什么 |
 | --- | --- |
-| **额度** | 查看 5 小时、每周或个人额度的剩余比例和重置时间。可开启近 7 天趋势、低额度提醒和恢复提醒。 |
+| **额度** | 查看 5 小时和每周的剩余比例、重置时间与消费上限。可开启近 7 天趋势、低额度提醒和恢复提醒。 |
 | **会话** | 查看运行中的会话名称、模型、状态、Token/s，以及输入、缓存输入、输出和思考用量。 |
 | **账号** | 区分个人版和团队版，查看工作空间额度，刷新并保存各账号的七天趋势。支持备注、健康检查、切换账号和恢复桌面宠物。 |
 
 ## 切换账号
 
-1. 在 **账号** 页确认当前邮箱，点击 **保存当前**。
+1. 在 **账号** 页确认当前邮箱，首次点击 **保存登录**。
 2. 点击 **登录新账号**，按官方浏览器提示登录。新账号会加入列表，当前登录保持不变。
 3. 点击 **刷新额度** 比较各账号。保存工作、结束运行中的任务并退出其他 Codex CLI。
-4. Microsoft Store 版可点 **切换并重启**。也可以先完全退出 Codex，点 **切换**，再打开 Codex。
+4. Microsoft Store 版可点 **切换并重启**，确认后自动请求退出并重新打开桌面端。如果选择 **手动切换**，请先完全退出 Codex，切换后自行打开。
 
 切换前会核对目标登录，验证失败时保留当前账号。切换后旧额度会清空，收到新账号的读数后再显示。账号管理需要 `file` 凭据存储，存档由当前 Windows 用户的 DPAPI 加密。分享截图前请遮挡邮箱和会话名称。
 

@@ -27,7 +27,8 @@ namespace CodexUsageMonitor
                 return string.Format(
                     "{0}:{1}:{2}",
                     BucketId ?? string.Empty,
-                    WindowName ?? string.Empty,
+                    // Preserve the stored v3.1.0 series key across the label correction.
+                    Kind == RateWindowKind.SpendingLimit ? "个人额度" : WindowName ?? string.Empty,
                     WindowDurationMinutes.HasValue
                         ? WindowDurationMinutes.Value.ToString()
                         : string.Empty);
@@ -43,7 +44,23 @@ namespace CodexUsageMonitor
         }
 
         public string ProfileId { get; set; }
-        public string PlanType { get; set; }
+        private string planType;
+        private bool workspace;
+        public string PlanType
+        {
+            get { return planType; }
+            set
+            {
+                planType = value;
+                PlanLabel = AccountPlan.Describe(value, out workspace);
+            }
+        }
+        internal string PlanLabel { get; private set; }
+        public bool IsWorkspacePlan
+        {
+            get { return workspace || (RateLimitReachedType != null &&
+                RateLimitReachedType.StartsWith("workspace_", StringComparison.Ordinal)); }
+        }
         public bool? OrdinaryUsageAllowed { get; set; }
         public bool? SpendControlReached { get; set; }
         public bool UnlimitedPersonalLimit { get; set; }
@@ -71,7 +88,8 @@ namespace CodexUsageMonitor
 
         public RateWindow MostConstrainedWindow
         {
-            get { return FindLowest(null, null); }
+            // A workspace member cap cannot stand in for an included allowance.
+            get { return IsWorkspacePlan ? FindLowest(RateWindowKind.RateLimit, null) : FindLowest(null, null); }
         }
 
         private RateWindow FindLowest(RateWindowKind? kind, long? minutes)

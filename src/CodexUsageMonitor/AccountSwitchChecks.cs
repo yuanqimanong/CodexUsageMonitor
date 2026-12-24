@@ -13,18 +13,19 @@ namespace CodexUsageMonitor
                 throw new InvalidOperationException("检测到 " + result.Sessions.Count +
                     " 个运行中的会话，未关闭 Codex。请等任务结束后再切换。");
             if (result.Error != null || result.UnreadableSession)
-                throw new InvalidOperationException("无法确认会话状态，未关闭 Codex。请自行退出后用普通切换。");
+                throw new InvalidOperationException("无法确认会话状态，未关闭 Codex。请先手动退出 Codex，再点「手动切换」。");
         }
 
         // The caller pauses the live quota service until the verified client exits.
         internal string SwitchChecked(string id, bool restart)
         {
-            if (!restart) checkClients();
+            Action ensureIdle = delegate { RequireIdle(new LocalSessionReader(home).Read()); };
+            if (restart) CodexDesktopRestart.Preflight(ensureIdle);
+            else checkClients();
             ValidateSwitchTarget(id);
-            if (restart) RequireIdle(new LocalSessionReader(home).Read());
             var target = ListAccounts().FirstOrDefault(item => item.Id == id);
             if (target == null || (restart && (target.IsActive || target.ProfileUnavailable)))
-                throw new InvalidOperationException("请核对目标账号。恢复备份请先退出 Codex 并用普通切换。");
+                throw new InvalidOperationException("请核对目标账号。恢复备份请先退出 Codex，再点「使用备份」。");
             if (!target.IsActive && !target.ProfileUnavailable && target.Kind == "ChatGPT")
             {
                 try { ReadSavedQuota(id, CancellationToken.None); }
@@ -61,8 +62,7 @@ namespace CodexUsageMonitor
             if (restart)
             {
                 // A new turn may have started during the network preflight.
-                RequireIdle(new LocalSessionReader(home).Read());
-                CodexDesktopRestart.Switch(apply);
+                CodexDesktopRestart.Switch(ensureIdle, apply);
             }
             else apply();
             return report;
@@ -107,7 +107,7 @@ namespace CodexUsageMonitor
                                 results.Add("额度归属异常，请刷新");
                             else
                             {
-                                var snapshot = RateLimitParser.Parse(response);
+                                var snapshot = RateLimitParser.ParseForAccount(response, active.Info.Plan);
                                 results.Add(snapshot.MostConstrainedWindow == null && snapshot.UnlimitedCredits != true
                                     ? "额度暂无窗口" : "额度已读取");
                             }

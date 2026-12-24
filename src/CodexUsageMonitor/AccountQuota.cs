@@ -11,6 +11,7 @@ namespace CodexUsageMonitor
         public bool IncludedWarning { get; private set; }
         public string Credits { get; private set; }
         public bool CreditsWarning { get; private set; }
+        public string SpendingNote { get; private set; }
         public string ReadTime { get; private set; }
         public List<QuotaMetric> Windows { get; private set; }
 
@@ -18,16 +19,16 @@ namespace CodexUsageMonitor
         {
             Windows = new List<QuotaMetric>();
             string plan = snapshot == null ? null : snapshot.PlanType;
-            if (string.IsNullOrWhiteSpace(plan) || string.Equals(plan, "unknown", StringComparison.OrdinalIgnoreCase))
-                plan = savedPlan;
-            bool team;
-            Plan = DescribePlan(plan, out team);
+            bool team = false;
+            Plan = AccountPlan.IsUnknown(plan)
+                ? AccountPlan.Describe(savedPlan, out team) : snapshot.PlanLabel;
             if (snapshot == null)
             {
                 Included = message;
                 return;
             }
 
+            team = team || snapshot.IsWorkspacePlan;
             ReadTime = (stale ? "上次读取 " : "读取 ") + snapshot.FetchedAt.ToLocalTime().ToString("MM-dd HH:mm");
             string label = team ? "团队额度" : "套餐额度";
             // Remaining percentages and spending credits are independent of the
@@ -47,9 +48,12 @@ namespace CodexUsageMonitor
             var lowest = snapshot.MostConstrainedWindow;
             AddWindow("5 小时", shortLimit);
             AddWindow("每周", weekly);
-            AddWindow("个人限额", personal, team ? "个人消费限额的剩余比例。实际可用额度还取决于工作空间余额。" : null);
-            if (personal == null && snapshot.UnlimitedPersonalLimit)
-                Windows.Add(new QuotaMetric { Name = "个人限额", Amount = "无限" });
+            AddWindow(team ? "成员上限" : "消费上限", personal,
+                team ? "当前成员可消耗的工作空间点数上限。余额不足时，即使上限有剩余也无法使用点数。" : "本期消费上限的剩余比例。");
+            if (team && personal != null)
+                SpendingNote = "成员上限仅限制工作空间点数的使用，不代表个人套餐额度。";
+            else if (snapshot.UnlimitedPersonalLimit && personal == null)
+                SpendingNote = team ? "未设成员消费上限，实际用量仍受工作空间余额限制。" : "未设置消费上限。";
             if (lowest != shortLimit && lowest != weekly && lowest != personal)
                 AddWindow("最低", lowest);
         }
@@ -105,7 +109,16 @@ namespace CodexUsageMonitor
             });
         }
 
-        private static string DescribePlan(string plan, out bool team)
+    }
+
+    internal static class AccountPlan
+    {
+        internal static bool IsUnknown(string value)
+        {
+            return string.IsNullOrWhiteSpace(value) || string.Equals(value, "unknown", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string Describe(string plan, out bool team)
         {
             team = false;
             string value = RateLimitParser.NormalizeDisplayText(plan, 64);

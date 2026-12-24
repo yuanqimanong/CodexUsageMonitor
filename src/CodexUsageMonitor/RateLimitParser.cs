@@ -16,6 +16,11 @@ namespace CodexUsageMonitor
 
         public static UsageSnapshot Parse(IDictionary<string, object> response)
         {
+            return ParseForAccount(response, null);
+        }
+
+        internal static UsageSnapshot ParseForAccount(IDictionary<string, object> response, string savedPlan)
+        {
             if (response == null)
             {
                 throw new InvalidOperationException("Codex returned an empty rate-limit response.");
@@ -33,7 +38,7 @@ namespace CodexUsageMonitor
             var primary = JsonValue.AsObject(JsonValue.Get(buckets, "codex"));
             if (primary == null && legacy == null && buckets != null && buckets.Count == 1)
                 primary = JsonValue.AsObject(buckets.First().Value);
-            ReadAccountLimits(snapshot, primary, legacy);
+            ReadAccountLimits(snapshot, primary, legacy, savedPlan);
 
             if (buckets != null && buckets.Count > 0)
             {
@@ -67,10 +72,14 @@ namespace CodexUsageMonitor
         }
 
         private static void ReadAccountLimits(UsageSnapshot snapshot,
-            IDictionary<string, object> bucket, IDictionary<string, object> fallback)
+            IDictionary<string, object> bucket, IDictionary<string, object> fallback, string savedPlan)
         {
-            snapshot.PlanType = GetDisplayText(bucket, "planType", MaxPlanTypeLength)
-                ?? GetDisplayText(fallback, "planType", MaxPlanTypeLength);
+            // Resolve the matching account's plan before interpreting a spend
+            // cap, so cards, tray and alerts all use the same quota semantics.
+            string plan = GetDisplayText(bucket, "planType", MaxPlanTypeLength);
+            if (AccountPlan.IsUnknown(plan)) plan = GetDisplayText(fallback, "planType", MaxPlanTypeLength);
+            if (AccountPlan.IsUnknown(plan)) plan = NormalizeDisplayText(savedPlan, MaxPlanTypeLength);
+            snapshot.PlanType = plan;
             snapshot.RateLimitReachedType = GetDisplayText(bucket, "rateLimitReachedType", MaxRateLimitReachedTypeLength)
                 ?? GetDisplayText(fallback, "rateLimitReachedType", MaxRateLimitReachedTypeLength);
             snapshot.SpendControlReached = JsonValue.GetBoolean(bucket, "spendControlReached")
@@ -79,6 +88,9 @@ namespace CodexUsageMonitor
             snapshot.CreditsBalance = GetDisplayText(credits, "balance", MaxCreditsBalanceLength);
             snapshot.HasCredits = JsonValue.GetBoolean(credits, "hasCredits");
             snapshot.UnlimitedCredits = JsonValue.GetBoolean(credits, "unlimited");
+            // The member cap belongs to the account, not to unrelated model buckets.
+            var limit = OptionalObject(bucket, "individualLimit") ?? OptionalObject(fallback, "individualLimit");
+            if (limit != null) ReadSpendingLimit(snapshot, limit);
         }
 
         private static void ParseBucket(
@@ -108,31 +120,30 @@ namespace CodexUsageMonitor
 
             AddWindow(snapshot, bucketId, bucketName, "primary", bucket);
             AddWindow(snapshot, bucketId, bucketName, "secondary", bucket);
+        }
 
-            IDictionary<string, object> individualLimit = OptionalObject(bucket, "individualLimit");
-            if (individualLimit != null)
+        private static void ReadSpendingLimit(UsageSnapshot snapshot, IDictionary<string, object> individualLimit)
+        {
+            // An unlimited spend cap carries a compatibility percentage of 100.
+            if (string.Equals(JsonValue.GetString(individualLimit, "limit"), "unlimited", StringComparison.OrdinalIgnoreCase))
             {
-                // An unlimited spend cap carries a compatibility percentage of 100.
-                if (string.Equals(JsonValue.GetString(individualLimit, "limit"), "unlimited", StringComparison.OrdinalIgnoreCase))
-                {
-                    snapshot.UnlimitedPersonalLimit = true;
-                    return;
-                }
-                int? remaining = JsonValue.GetInt32(individualLimit, "remainingPercent");
-                if (!remaining.HasValue) throw new InvalidOperationException("Codex returned an invalid personal limit.");
-                int clampedRemaining = ClampPercent(remaining.Value);
-                snapshot.Windows.Add(new RateWindow
-                {
-                    BucketId = bucketId,
-                    BucketName = bucketName,
-                    WindowName = "个人额度",
-                    UsedPercent = 100 - clampedRemaining,
-                    RemainingPercent = clampedRemaining,
-                    WindowDurationMinutes = null,
-                    Kind = RateWindowKind.SpendingLimit,
-                    ResetsAt = JsonValue.FromUnixSeconds(JsonValue.GetInt64(individualLimit, "resetsAt"))
-                });
+                snapshot.UnlimitedPersonalLimit = true;
+                return;
             }
+            int? remaining = JsonValue.GetInt32(individualLimit, "remainingPercent");
+            if (!remaining.HasValue) throw new InvalidOperationException("Codex returned an invalid spending limit.");
+            int clampedRemaining = ClampPercent(remaining.Value);
+            snapshot.Windows.Add(new RateWindow
+            {
+                BucketId = "codex",
+                BucketName = "Codex",
+                WindowName = snapshot.IsWorkspacePlan ? "成员消费上限" : "消费上限",
+                UsedPercent = 100 - clampedRemaining,
+                RemainingPercent = clampedRemaining,
+                WindowDurationMinutes = null,
+                Kind = RateWindowKind.SpendingLimit,
+                ResetsAt = JsonValue.FromUnixSeconds(JsonValue.GetInt64(individualLimit, "resetsAt"))
+            });
         }
 
         private static IDictionary<string, object> OptionalObject(IDictionary<string, object> source, string key)
