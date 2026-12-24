@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace CodexUsageMonitor
 {
@@ -45,66 +44,53 @@ namespace CodexUsageMonitor
 
         public string ProfileId { get; set; }
         public string PlanType { get; set; }
+        public bool? OrdinaryUsageAllowed { get; set; }
+        public bool? SpendControlReached { get; set; }
+        public bool UnlimitedPersonalLimit { get; set; }
         public string CreditsBalance { get; set; }
         public bool? HasCredits { get; set; }
         public bool? UnlimitedCredits { get; set; }
         public string RateLimitReachedType { get; set; }
+        public bool IncludedQuotaBlocked
+        {
+            get { return OrdinaryUsageAllowed == false ||
+                (!OrdinaryUsageAllowed.HasValue && RateLimitReachedType == "rate_limit_reached"); }
+        }
         public DateTimeOffset FetchedAt { get; set; }
         public List<RateWindow> Windows { get; private set; }
 
         public RateWindow ForDuration(long minutes)
         {
-            return Windows.Where(w => w.Kind == RateWindowKind.RateLimit &&
-                w.WindowDurationMinutes == minutes).OrderBy(w => w.RemainingPercent)
-                .ThenBy(w => w.ResetsAt ?? DateTimeOffset.MaxValue).FirstOrDefault();
+            return FindLowest(RateWindowKind.RateLimit, minutes);
         }
 
         public RateWindow PersonalLimit
         {
-            get
-            {
-                return Windows.Where(w => w.Kind == RateWindowKind.SpendingLimit)
-                    .OrderBy(w => w.RemainingPercent).FirstOrDefault();
-            }
-        }
-
-        public string ComparisonText()
-        {
-            var shortLimit = ForDuration(300);
-            var weekly = ForDuration(10080);
-            var personal = PersonalLimit;
-            var lowest = MostConstrainedWindow;
-            string read = FetchedAt.ToLocalTime().ToString("MM-dd HH:mm") + " 读取";
-            if (lowest == null) return (UnlimitedCredits == true ? "无限" : "暂无窗口") + " · " + read;
-            var amounts = new List<string>();
-            var times = new List<string>();
-            Action<string, RateWindow> add = (label, window) =>
-            {
-                if (window == null) return;
-                amounts.Add(label + " " + window.RemainingPercent + "%");
-                if (window.ResetsAt.HasValue)
-                    times.Add(label + " " + window.ResetsAt.Value.ToLocalTime().ToString("MM-dd HH:mm"));
-            };
-            add("5h", shortLimit);
-            add("周", weekly);
-            add("个人", personal);
-            if (lowest != shortLimit && lowest != weekly && lowest != personal)
-                add("最低", lowest);
-            return string.Join("   ", amounts) + " · " + read +
-                (times.Count == 0 ? "" : "\n重置   " + string.Join("   ", times));
+            get { return FindLowest(RateWindowKind.SpendingLimit, null); }
         }
 
         public RateWindow MostConstrainedWindow
         {
-            get
+            get { return FindLowest(null, null); }
+        }
+
+        private RateWindow FindLowest(RateWindowKind? kind, long? minutes)
+        {
+            // Keep the first matching personal limit on ties. Time windows
+            // take precedence in the overview, then the earliest reset.
+            RateWindow lowest = null;
+            foreach (var window in Windows)
             {
-                return Windows
-                    // Prefer time-window quotas, falling back to the personal spending limit.
-                    .OrderBy(window => window.Kind)
-                    .ThenBy(window => window.RemainingPercent)
-                    .ThenBy(window => window.ResetsAt ?? DateTimeOffset.MaxValue)
-                    .FirstOrDefault();
+                if (kind.HasValue && window.Kind != kind.Value) continue;
+                if (minutes.HasValue && window.WindowDurationMinutes != minutes) continue;
+                if (lowest == null || window.Kind < lowest.Kind) { lowest = window; continue; }
+                if (window.Kind != lowest.Kind) continue;
+                if (window.RemainingPercent < lowest.RemainingPercent ||
+                    (window.RemainingPercent == lowest.RemainingPercent && kind != RateWindowKind.SpendingLimit &&
+                     (window.ResetsAt ?? DateTimeOffset.MaxValue) < (lowest.ResetsAt ?? DateTimeOffset.MaxValue)))
+                    lowest = window;
             }
+            return lowest;
         }
     }
 

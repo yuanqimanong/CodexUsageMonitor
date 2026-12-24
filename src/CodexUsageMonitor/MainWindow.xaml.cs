@@ -29,7 +29,7 @@ namespace CodexUsageMonitor
         private const double CompactCornerRadius = 26;
 
         private readonly UsageMonitorService service;
-        private readonly QuotaAlerts quotaAlerts = new QuotaAlerts();
+        private readonly QuotaAlerts quotaAlerts;
         private readonly SettingsStore settingsStore;
         private readonly MonitorSettings settings;
         private readonly DispatcherTimer countdownTimer;
@@ -38,6 +38,7 @@ namespace CodexUsageMonitor
         private readonly Forms.NotifyIcon trayIcon;
         private AboutWindow aboutWindow;
         private QuotaHistoryWindow historyWindow;
+        private string refreshHistoryId;
         private readonly Forms.ToolStripMenuItem showMenuItem;
         private readonly Forms.ToolStripMenuItem topMostMenuItem;
         private readonly Forms.ToolStripMenuItem edgeSnapMenuItem;
@@ -53,6 +54,9 @@ namespace CodexUsageMonitor
         private long displayedGeneration = -1;
         private MonitorStatus monitorStatus;
         private Icon currentTrayIcon;
+        private int? trayRemaining;
+        private System.Drawing.Color? trayAccent;
+        private string trayCaption;
         private MonitorTheme currentTheme;
         private bool snapshotDispatchPending;
         private bool initialized;
@@ -71,10 +75,12 @@ namespace CodexUsageMonitor
         public MainWindow()
         {
             InitializeComponent();
+            SourceInitialized += delegate { WindowBackdrop.ExcludeFromTaskSwitcher(this); };
             VersionText.Text = "v" + BuildInfo.Version;
 
             settingsStore = new SettingsStore();
             settings = settingsStore.Load();
+            quotaAlerts = new QuotaAlerts(settings.LastLowAlertUtcTicks);
             Topmost = settings.TopMost;
             currentTheme = ThemeManager.Parse(settings.Theme);
             ThemeManager.Apply(this, currentTheme);
@@ -95,11 +101,26 @@ namespace CodexUsageMonitor
                 using (service.PauseForAccountSwitch())
                     return new AccountProfileService().SwitchChecked(id, restart);
             };
-            AccountsView.RefreshLiveQuota = service.Refresh;
+            AccountsView.RefreshLiveQuota = id =>
+            {
+                if (id != null) refreshHistoryId = id;
+                service.Refresh();
+            };
+            AccountsView.ShowHistory = ShowHistory;
+            AccountsView.SavedHistoryChanged = (id, reading) =>
+            {
+                if (historyWindow == null || historyWindow.IsLive || historyWindow.ProfileId != id) return;
+                if (reading == null) historyWindow.Close();
+                else historyWindow.Refresh(reading);
+            };
 
             countdownTimer = new DispatcherTimer();
-            countdownTimer.Interval = TimeSpan.FromSeconds(1);
             countdownTimer.Tick += CountdownTimer_Tick;
+            QuotaPanel.IsVisibleChanged += delegate
+            {
+                if (QuotaPanel.IsVisible && !exiting) RenderWindowDetails();
+                else countdownTimer.Stop();
+            };
 
             collapseTimer = new DispatcherTimer();
             collapseTimer.Interval = TimeSpan.FromMilliseconds(900);
@@ -114,11 +135,8 @@ namespace CodexUsageMonitor
             };
             ChatView.Configure(settings.CodexDataDirectory);
             ChatView.PreferencesChanged += delegate { SaveSettings(); };
-            ChatView.ContentHeightChanged += delegate
-            {
-                if (activePage == MonitorPage.Chat && !compactMode && !isDragging && Math.Abs(Height - ExpandedHeight) > 0.5)
-                    ApplyWindowSize(ExpandedWindowWidth, ExpandedHeight, WindowSurface.Margin);
-            };
+            ChatView.ContentHeightChanged += PanelHeightChanged;
+            AccountsView.ContentHeightChanged += PanelHeightChanged;
 
             trayIcon = new Forms.NotifyIcon();
             trayIcon.Text = BuildInfo.ProductName;
@@ -136,8 +154,9 @@ namespace CodexUsageMonitor
                 new Forms.ToolStripMenuItem("立即刷新");
             refreshMenuItem.Click += delegate { service.Refresh(); };
             trayMenu.Items.Add(refreshMenuItem);
-            var alerts = new Forms.ToolStripMenuItem("低额度提醒（20% / 10% / 5%）")
+            var alerts = new Forms.ToolStripMenuItem("低额度提醒（每小时最多一次）")
             {
+                ToolTipText = "剩余 20%、10%、5% 时提醒，所有账号共用 60 分钟间隔",
                 CheckOnClick = true, Checked = settings.QuotaAlertsEnabled != false
             };
             alerts.Click += delegate
@@ -290,8 +309,24 @@ namespace CodexUsageMonitor
         {
             if (exiting || snapshot == null || displayedGeneration != service.Generation ||
                 !HistoryButton.IsEnabled) return;
-            if (historyWindow != null) { historyWindow.Activate(); return; }
-            historyWindow = new QuotaHistoryWindow(snapshot) { Topmost = Topmost };
+            ShowHistory(snapshot.ProfileId, "当前账号", true);
+        }
+
+        private void ShowHistory(string id, string caption, bool live)
+        {
+            if (exiting) return;
+            if (historyWindow != null)
+            {
+                if (historyWindow.ProfileId == id && historyWindow.IsLive == live)
+                {
+                    historyWindow.Activate();
+                    return;
+                }
+                historyWindow.Close();
+            }
+            var current = live && snapshot != null && id == snapshot.ProfileId && displayedGeneration == service.Generation
+                ? snapshot : null;
+            historyWindow = new QuotaHistoryWindow(id, caption, live, current) { Topmost = Topmost };
             historyWindow.Closed += delegate { historyWindow = null; };
             historyWindow.Show();
         }
@@ -301,19 +336,29 @@ namespace CodexUsageMonitor
             bool available = reading != null && reading.ProfileId != null &&
                 reading.ProfileId.StartsWith("chatgpt-", StringComparison.Ordinal);
             HistoryButton.IsEnabled = available;
-            if (historyWindow != null && (!available || historyWindow.ProfileId != reading.ProfileId))
-                historyWindow.Close();
+            if (historyWindow != null)
+            {
+                bool same = available && historyWindow.ProfileId == reading.ProfileId;
+                if (historyWindow.IsLive != same) historyWindow.Close();
+            }
+            bool manual = available && refreshHistoryId == reading.ProfileId;
+            // A reconnect can publish a temporary empty reading before the
+            // manually requested result arrives. Only consume a real result.
+            if (available) refreshHistoryId = null;
             if (!available) return;
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
-                try { new AccountProfileService().History(reading, HistoryAction.Record); }
-                catch (Exception) { } // Optional history must not interrupt live readings.
+                bool failed = false;
+                try { new AccountProfileService().History(reading, manual ? HistoryAction.Refresh : HistoryAction.Record); }
+                catch (Exception) { failed = true; } // Optional history must not interrupt live readings.
                 if (Dispatcher.HasShutdownStarted) return;
                 try
                 {
                     Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        if (!exiting && historyWindow != null && snapshot == reading)
+                        if (exiting || snapshot != reading) return;
+                        if (failed && manual) AccountsView.ReportHistoryFailure(reading.ProfileId);
+                        if (historyWindow != null && historyWindow.IsLive && historyWindow.ProfileId == reading.ProfileId)
                             historyWindow.Refresh(reading);
                     }));
                 }
@@ -369,6 +414,7 @@ namespace CodexUsageMonitor
             service.Dispose();
 
             trayIcon.Visible = false;
+            trayIcon.ContextMenuStrip.Dispose();
             trayIcon.Dispose();
             if (currentTrayIcon != null)
             {
@@ -417,7 +463,6 @@ namespace CodexUsageMonitor
                 }));
             ApplyTheme(currentTheme, false);
             SyncVisibilityMenuText();
-            countdownTimer.Start();
             service.Start();
         }
 
@@ -537,20 +582,23 @@ namespace CodexUsageMonitor
             snapshot = latest.Snapshot;
             UpdateHistory(snapshot);
             AccountsView.SetCurrentQuota(snapshot);
-            int threshold = quotaAlerts.Observe(snapshot);
+            int threshold = quotaAlerts.Observe(snapshot, lowEnabled: settings.QuotaAlertsEnabled != false,
+                recoveryEnabled: settings.QuotaRecoveryEnabled != false);
             if (settings.QuotaRecoveryEnabled != false && quotaAlerts.Recovered)
             {
                 trayIcon.ShowBalloonTip(6000, BuildInfo.ProductName,
                     "当前账号额度已恢复，最低剩余 " + snapshot.MostConstrainedWindow.RemainingPercent + "%。",
                     Forms.ToolTipIcon.Info);
             }
-            else if (settings.QuotaAlertsEnabled != false && threshold != 0)
+            else if (threshold != 0)
             {
                 RateWindow window = snapshot.MostConstrainedWindow;
                 string reset = window.ResetsAt.HasValue
                     ? "，预计 " + window.ResetsAt.Value.ToLocalTime().ToString("MM-dd HH:mm") + " 重置" : "";
                 trayIcon.ShowBalloonTip(6000, BuildInfo.ProductName,
                     "当前账号剩余额度 " + window.RemainingPercent + "%" + reset + "。", Forms.ToolTipIcon.Warning);
+                settings.LastLowAlertUtcTicks = quotaAlerts.LastLowAlertUtcTicks;
+                SaveSettings();
             }
             RenderSnapshot();
         }
@@ -573,6 +621,9 @@ namespace CodexUsageMonitor
                 {
                     if (exiting || eventArgs.Generation != service.Generation) return;
                     monitorStatus = eventArgs.Status;
+                    if (monitorStatus.LoginRequired || (monitorStatus.ProfileId != null &&
+                        monitorStatus.ProfileId != refreshHistoryId))
+                        refreshHistoryId = null;
                     AccountsView.SetConnection(monitorStatus);
                     RenderStatus();
                 }));
@@ -580,17 +631,17 @@ namespace CodexUsageMonitor
 
         private void CountdownTimer_Tick(object sender, EventArgs eventArgs)
         {
-            if (snapshot != null)
-            {
-                RenderWindowDetails();
-            }
+            countdownTimer.Stop();
+            if (!exiting && QuotaPanel.IsVisible) RenderWindowDetails();
         }
 
         private void RenderSnapshot()
         {
             if (snapshot == null)
             {
+                countdownTimer.Stop();
                 RemainingText.Text = "--%";
+                QuotaCaption.Text = "剩余用量";
                 MiniRemainingText.Text = "--";
                 CompactPanel.ToolTip = "等待读取当前账号额度";
                 PlanText.Text = string.Empty;
@@ -626,17 +677,17 @@ namespace CodexUsageMonitor
                     : displayedRemaining.HasValue
                         ? displayedRemaining.Value.ToString()
                         : "--";
+            string caption = constrained != null && constrained.Kind == RateWindowKind.SpendingLimit
+                ? "个人限额剩余" : "剩余用量";
+            if (snapshot.IncludedQuotaBlocked) caption = "套餐受限 · " + caption;
+            QuotaCaption.Text = caption;
             CompactPanel.ToolTip =
-                "剩余用量 " + RemainingText.Text +
+                caption + " " + RemainingText.Text +
                 "；双击展开；向屏幕内拖动可脱离吸附";
 
             UsageProgress.Value = displayedRemaining ?? 0;
 
-            System.Drawing.Color accent = displayedRemaining.HasValue
-                ? GetUsageColor(displayedRemaining.Value)
-                : System.Drawing.Color.FromArgb(113, 128, 141);
-            SolidColorBrush accentBrush = new SolidColorBrush(
-                System.Windows.Media.Color.FromRgb(accent.R, accent.G, accent.B));
+            SolidColorBrush accentBrush = GetUsageBrush(displayedRemaining);
             UsageProgress.Foreground = accentBrush;
             SetStatusBrush(accentBrush);
 
@@ -648,97 +699,78 @@ namespace CodexUsageMonitor
 
             RenderWindowDetails();
             RenderFooter();
-            UpdateTrayIcon(displayedRemaining);
+            UpdateTrayIcon(displayedRemaining, caption);
             RenderStatus();
+        }
+
+        private static bool ComesFirst(RateWindow candidate, RateWindow other)
+        {
+            return other == null || candidate.RemainingPercent < other.RemainingPercent ||
+                (candidate.RemainingPercent == other.RemainingPercent &&
+                 (candidate.WindowDurationMinutes ?? long.MaxValue) < (other.WindowDurationMinutes ?? long.MaxValue));
         }
 
         private void RenderWindowDetails()
         {
-            if (snapshot == null)
+            countdownTimer.Stop();
+            if (snapshot == null) return;
+
+            RateWindow first = null, second = null;
+            bool showBucket = false;
+            foreach (RateWindow window in snapshot.Windows)
             {
-                return;
+                if (window.Kind != RateWindowKind.RateLimit) continue;
+                if (first != null && !string.Equals(first.BucketId, window.BucketId, StringComparison.OrdinalIgnoreCase))
+                    showBucket = true;
+                if (ComesFirst(window, first))
+                {
+                    second = first;
+                    first = window;
+                }
+                else if (ComesFirst(window, second)) second = window;
             }
 
-            List<RateWindow> ordered = snapshot.Windows
-                .Where(window => window.Kind == RateWindowKind.RateLimit)
-                .OrderBy(window => window.RemainingPercent)
-                .ThenBy(window => window.WindowDurationMinutes ?? long.MaxValue)
-                .ToList();
+            bool hasTimedWindow = first != null;
+            if (!hasTimedWindow) first = snapshot.PersonalLimit;
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            long nextChange = long.MaxValue;
+            PrimaryWindowText.Text = first == null ? "Codex 暂未提供时间窗口" :
+                BuildWindowLine(first, showBucket, now, ref nextChange);
+            SecondaryWindowText.Text = second != null ? BuildWindowLine(second, showBucket, now, ref nextChange) :
+                !hasTimedWindow && snapshot.UnlimitedCredits == true ? "Credits 无限" :
+                !hasTimedWindow && first != null ? "Codex 暂未提供时间窗口" : "由 Codex app-server 实时同步";
 
-            if (ordered.Count == 0)
+            // Only a visible countdown needs a wake-up. Allow a small margin for
+            // timer resolution so a tick falls after the displayed unit changes.
+            if (QuotaPanel.IsVisible && nextChange != long.MaxValue && !exiting)
             {
-                RateWindow spending = snapshot.MostConstrainedWindow;
-                PrimaryWindowText.Text = spending == null ? "Codex 暂未提供时间窗口" : BuildWindowLine(spending, false);
-                SecondaryWindowText.Text = snapshot.UnlimitedCredits == true ? "Credits 无限" :
-                    spending != null ? "Codex 暂未提供时间窗口" : "由 Codex app-server 实时同步";
-                SecondaryWindowText.Visibility = Visibility.Visible;
-                return;
-            }
-
-            bool showBucket = ordered
-                .Select(window => window.BucketId)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Count() > 1;
-
-            PrimaryWindowText.Text = BuildWindowLine(ordered[0], showBucket);
-            if (ordered.Count > 1)
-            {
-                SecondaryWindowText.Text = BuildWindowLine(ordered[1], showBucket);
-                SecondaryWindowText.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                SecondaryWindowText.Text = "由 Codex app-server 实时同步";
-                SecondaryWindowText.Visibility = Visibility.Visible;
+                countdownTimer.Interval = TimeSpan.FromTicks(nextChange) + TimeSpan.FromMilliseconds(25);
+                countdownTimer.Start();
             }
         }
 
-        private static string BuildWindowLine(RateWindow window, bool showBucket)
+        private static string BuildWindowLine(RateWindow window, bool showBucket,
+            DateTimeOffset now, ref long nextChange)
         {
-            string prefix = showBucket
-                ? string.Format("{0} · ", window.BucketName)
-                : string.Empty;
-            return string.Format(
-                "{0}{1}：{2}% 剩余 · {3}",
-                prefix,
-                window.WindowName,
-                window.RemainingPercent,
-                FormatReset(window.ResetsAt));
+            string prefix = showBucket ? window.BucketName + " · " : string.Empty;
+            return string.Format("{0}{1}：{2}% 剩余 · {3}", prefix,
+                window.WindowName, window.RemainingPercent, FormatReset(window.ResetsAt, now, ref nextChange));
         }
 
-        private static string FormatReset(DateTimeOffset? resetsAt)
+        private static string FormatReset(DateTimeOffset? resetsAt, DateTimeOffset now, ref long nextChange)
         {
-            if (!resetsAt.HasValue)
-            {
-                return "重置时间未知";
-            }
+            if (!resetsAt.HasValue) return "重置时间未知";
+            TimeSpan remaining = resetsAt.Value - now;
+            if (remaining <= TimeSpan.Zero) return "等待刷新";
 
-            TimeSpan remaining = resetsAt.Value.ToLocalTime() - DateTimeOffset.Now;
-            if (remaining <= TimeSpan.Zero)
-            {
-                return "等待刷新";
-            }
-
-            if (remaining.TotalDays >= 1)
-            {
-                return string.Format(
-                    "{0}天 {1}小时后重置",
-                    (int)remaining.TotalDays,
-                    remaining.Hours);
-            }
-
-            if (remaining.TotalHours >= 1)
-            {
-                return string.Format(
-                    "{0}小时 {1}分后重置",
-                    (int)remaining.TotalHours,
-                    remaining.Minutes);
-            }
-
-            return string.Format(
-                "{0}分 {1}秒后重置",
-                Math.Max(0, remaining.Minutes),
-                Math.Max(0, remaining.Seconds));
+            long unit = remaining.Days > 0 ? TimeSpan.TicksPerHour :
+                remaining.Hours > 0 ? TimeSpan.TicksPerMinute : TimeSpan.TicksPerSecond;
+            nextChange = Math.Min(nextChange, remaining.Ticks % unit);
+            if (remaining.Days > 0)
+                return string.Format("{0}天 {1}小时后重置", remaining.Days, remaining.Hours);
+            if (remaining.Hours > 0)
+                return string.Format("{0}小时 {1}分后重置", remaining.Hours, remaining.Minutes);
+            return string.Format("{0}分 {1}秒后重置", remaining.Minutes, remaining.Seconds);
         }
 
         private void RenderFooter()
@@ -780,28 +812,8 @@ namespace CodexUsageMonitor
                 ? "缓存 · " + monitorStatus.Message
                 : monitorStatus.Message;
 
-            if (monitorStatus.IsConnected && snapshot != null)
-            {
-                RateWindow constrained = snapshot.MostConstrainedWindow;
-                if (constrained != null)
-                {
-                    System.Drawing.Color accent =
-                        GetUsageColor(
-                            constrained.RemainingPercent);
-                    SetStatusBrush(new SolidColorBrush(
-                        System.Windows.Media.Color.FromRgb(
-                            accent.R,
-                            accent.G,
-                            accent.B)));
-                }
-            }
-            else
-            {
-                SolidColorBrush idle =
-                    TryFindResource("StatusIdleBrush") as SolidColorBrush;
-                SetStatusBrush(idle ?? new SolidColorBrush(
-                    System.Windows.Media.Color.FromRgb(113, 128, 141)));
-            }
+            SetStatusBrush(monitorStatus.IsConnected && snapshot != null
+                ? UsageProgress.Foreground : GetUsageBrush(null));
 
             if (monitorStatus.IsStale && snapshot != null)
             {
@@ -816,25 +828,32 @@ namespace CodexUsageMonitor
             MiniStatusDot.Fill = brush;
         }
 
-        private void UpdateTrayIcon(int? remaining)
+        private void UpdateTrayIcon(int? remaining, string caption = null)
         {
-            System.Drawing.Color? accent = remaining.HasValue
-                ? (System.Drawing.Color?)GetUsageColor(remaining.Value)
-                : null;
-            Icon replacement = GaugeIconFactory.Create(remaining, accent);
-            Icon previous = currentTrayIcon;
-            currentTrayIcon = replacement;
-            trayIcon.Icon = replacement;
-            if (previous != null)
+            System.Drawing.Color? accent = null;
+            if (remaining.HasValue)
             {
-                previous.Dispose();
+                var color = GetUsageBrush(remaining).Color;
+                accent = System.Drawing.Color.FromArgb(color.A, color.R, color.G, color.B);
             }
-
+            bool updateText = currentTrayIcon == null || trayRemaining != remaining || trayCaption != caption;
+            if (currentTrayIcon == null || trayRemaining != remaining || trayAccent != accent)
+            {
+                Icon replacement = GaugeIconFactory.Create(remaining, accent);
+                Icon previous = currentTrayIcon;
+                trayRemaining = remaining;
+                trayAccent = accent;
+                currentTrayIcon = replacement;
+                trayIcon.Icon = replacement;
+                if (previous != null) previous.Dispose();
+            }
+            if (!updateText) return;
+            trayCaption = caption;
             try
             {
                 trayIcon.Text = remaining.HasValue
-                    ? string.Format("Codex 剩余 {0}%", remaining.Value)
-                    : BuildInfo.ProductName;
+                    ? string.Format("Codex {0} {1}%", caption, remaining.Value)
+                    : snapshot != null && snapshot.IncludedQuotaBlocked ? "Codex 套餐受限" : BuildInfo.ProductName;
             }
             catch (ArgumentException)
             {
@@ -935,7 +954,7 @@ namespace CodexUsageMonitor
             }
             catch (Exception error)
             {
-                MessageBox.Show(
+                MessageBox.Show(this,
                     error.Message,
                     BuildInfo.ProductName,
                     MessageBoxButton.OK,
@@ -1014,34 +1033,12 @@ namespace CodexUsageMonitor
                 currentTheme == MonitorTheme.Cyberpunk;
         }
 
-        private System.Drawing.Color GetUsageColor(int remaining)
+        private SolidColorBrush GetUsageBrush(int? remaining)
         {
-            string resourceKey;
-            if (remaining <= 15)
-            {
-                resourceKey = "CriticalBrush";
-            }
-            else if (remaining <= 35)
-            {
-                resourceKey = "WarningBrush";
-            }
-            else
-            {
-                resourceKey = "HealthyBrush";
-            }
-
-            SolidColorBrush brush =
-                TryFindResource(resourceKey) as SolidColorBrush;
-            if (brush == null)
-            {
-                return GaugeIconFactory.GetAccentColor(remaining);
-            }
-
-            return System.Drawing.Color.FromArgb(
-                brush.Color.A,
-                brush.Color.R,
-                brush.Color.G,
-                brush.Color.B);
+            string key = !remaining.HasValue ? "StatusIdleBrush" :
+                remaining <= 15 ? "CriticalBrush" :
+                remaining <= 35 || (snapshot != null && snapshot.IncludedQuotaBlocked) ? "WarningBrush" : "HealthyBrush";
+            return (SolidColorBrush)FindResource(key);
         }
 
         private bool HasDockEdges
@@ -1051,6 +1048,14 @@ namespace CodexUsageMonitor
                 return dockedHorizontalEdge.HasValue ||
                     dockedVerticalEdge.HasValue;
             }
+        }
+
+        private void PanelHeightChanged(object sender, EventArgs args)
+        {
+            if ((sender == ChatView && activePage != MonitorPage.Chat) ||
+                (sender == AccountsView && activePage != MonitorPage.Accounts)) return;
+            if (!compactMode && !isDragging && !isProgrammaticLayout && Math.Abs(Height - ExpandedHeight) > 0.5)
+                ApplyWindowSize(ExpandedWindowWidth, ExpandedHeight, WindowSurface.Margin);
         }
 
         private double ExpandedHeight
@@ -1166,7 +1171,8 @@ namespace CodexUsageMonitor
         private void ScheduleCompactMode()
         {
             collapseTimer.Stop();
-            if (IsVisible && HasDockEdges && !compactMode && !isDragging && !dragStart.HasValue && !keepExpanded)
+            if (IsVisible && HasDockEdges && !compactMode && !IsMouseOver &&
+                !isDragging && !dragStart.HasValue && !keepExpanded)
             {
                 collapseTimer.Start();
             }

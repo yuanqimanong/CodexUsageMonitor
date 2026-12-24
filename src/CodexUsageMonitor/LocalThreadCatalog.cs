@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 
 namespace CodexUsageMonitor
 {
@@ -17,8 +18,9 @@ namespace CodexUsageMonitor
     // Windows 10/11 provide winsqlite3. Open the live catalog read-only, including its WAL.
     internal static class LocalThreadCatalog
     {
-        public static List<LocalSession> Read(string home)
+        public static List<LocalSession> Read(string home, CancellationToken cancellation = default(CancellationToken))
         {
+            cancellation.ThrowIfCancellationRequested();
             string databasePath = Directory.GetFiles(home, "state_*.sqlite")
                 .OrderByDescending(path => Version(path)).FirstOrDefault();
             if (databasePath == null) throw new InvalidDataException("没有找到 Codex 会话清单，请选择包含 state_*.sqlite 的数据目录。");
@@ -32,7 +34,9 @@ namespace CodexUsageMonitor
                 string displayName = HasNameColumn(database)
                     ? "CASE WHEN name IS NULL OR TRIM(name) = '' THEN title ELSE name END"
                     : "title";
-                string query = "SELECT id, " + displayName + ", rollout_path, source, model, updated_at FROM threads " +
+                // A legacy title may contain the whole first prompt. Limit display fields
+                // before copying them to managed memory; never truncate paths or IDs.
+                string query = "SELECT id, substr(" + displayName + ",1,1024), rollout_path, substr(model,1,256), updated_at FROM threads " +
                     "WHERE archived = 0 AND source NOT LIKE '%\"subagent\"%' ORDER BY updated_at DESC";
                 if (LocalSqlite.sqlite3_prepare_v2(database, LocalSqlite.Utf8(query), -1, out statement, IntPtr.Zero) != 0)
                     throw new InvalidDataException("当前 Codex 会话清单格式暂不支持。");
@@ -43,18 +47,19 @@ namespace CodexUsageMonitor
                     int status;
                     while ((status = LocalSqlite.sqlite3_step(statement)) == 100)
                     {
+                        cancellation.ThrowIfCancellationRequested();
                         string path = NormalizeRolloutPath(LocalSqlite.Text(statement, 2));
                         if (path == null || !path.StartsWith(sessionRoot, StringComparison.OrdinalIgnoreCase)) continue;
                         string id = LocalSqlite.Text(statement, 0);
                         string title = LocalSqlite.Text(statement, 1);
                         long updatedAt;
-                        long.TryParse(LocalSqlite.Text(statement, 5), out updatedAt);
+                        long.TryParse(LocalSqlite.Text(statement, 4), out updatedAt);
                         sessions.Add(new LocalSession
                         {
                             Id = id,
                             Title = string.IsNullOrWhiteSpace(title) ? "未命名会话" : title,
                             Path = path,
-                            Model = LocalSqlite.Text(statement, 4),
+                            Model = LocalSqlite.Text(statement, 3),
                             UpdatedAtUnixSeconds = updatedAt
                         });
                     }

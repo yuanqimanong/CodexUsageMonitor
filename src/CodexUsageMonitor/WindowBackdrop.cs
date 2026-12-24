@@ -7,6 +7,19 @@ namespace CodexUsageMonitor
 {
     internal static class WindowBackdrop
     {
+        // Transparent WPF windows require WindowStyle.None. Set the shell flag
+        // before the first Show without disabling keyboard focus or activation.
+        public static void ExcludeFromTaskSwitcher(Window window)
+        {
+            IntPtr handle = new WindowInteropHelper(window).Handle;
+            long style = GetWindowLongPtr(handle, ExtendedStyleIndex).ToInt64();
+            if (style == 0) return;
+            long updated = (style | ToolWindowStyle) & ~AppWindowStyle;
+            if (updated == style) return;
+            if (IntPtr.Size == 8) SetWindowLongPtr64(handle, ExtendedStyleIndex, new IntPtr(updated));
+            else SetWindowLong32(handle, ExtendedStyleIndex, (int)updated);
+        }
+
         public static void Apply(Window window, bool enableGlass)
         {
             IntPtr handle = new WindowInteropHelper(window).Handle;
@@ -105,6 +118,14 @@ namespace CodexUsageMonitor
 
         private const int ExtendedStyleIndex = -20;
         private const long LayeredWindowStyle = 0x00080000L;
+        private const long ToolWindowStyle = 0x00000080L;
+        private const long AppWindowStyle = 0x00040000L;
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+        private static extern int SetWindowLong32(IntPtr window, int index, int value);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+        private static extern IntPtr SetWindowLongPtr64(IntPtr window, int index, IntPtr value);
 
         private static IntPtr GetWindowLongPtr(IntPtr window, int index)
         {

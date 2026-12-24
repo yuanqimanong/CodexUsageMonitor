@@ -13,18 +13,22 @@ namespace CodexUsageMonitor
         private bool enabled;
         private bool busy;
         private bool refreshPending;
-        internal string ProfileId { get { return current.ProfileId; } }
+        internal string ProfileId { get; private set; }
+        internal bool IsLive { get; private set; }
 
-        internal QuotaHistoryWindow(UsageSnapshot snapshot)
+        internal QuotaHistoryWindow(string id, string caption, bool live, UsageSnapshot snapshot)
         {
             InitializeComponent();
+            ProfileId = id;
+            IsLive = live;
+            Subtitle.Text = caption;
             current = snapshot;
             Loaded += delegate { LoadHistory(HistoryAction.Read); };
         }
 
         internal void Refresh(UsageSnapshot snapshot)
         {
-            if (snapshot == null || snapshot.ProfileId != current.ProfileId) { Close(); return; }
+            if (snapshot == null || snapshot.ProfileId != ProfileId) return;
             current = snapshot;
             if (busy) refreshPending = true;
             else LoadHistory(HistoryAction.Read);
@@ -48,9 +52,11 @@ namespace CodexUsageMonitor
         {
             busy = true;
             ToggleButton.IsEnabled = false;
-            var snapshot = current;
+            // Reading a saved chart must work after a restart, with no online
+            // request. Its samples only come from verified manual refreshes.
+            var snapshot = IsLive && action == HistoryAction.Enable ? current : null;
             var worker = new BackgroundWorker();
-            worker.DoWork += (sender, args) => args.Result = new AccountProfileService().History(snapshot, action);
+            worker.DoWork += (sender, args) => args.Result = new AccountProfileService().History(ProfileId, action, snapshot);
             worker.RunWorkerCompleted += delegate(object sender, RunWorkerCompletedEventArgs args)
             {
                 worker.Dispose();
@@ -73,40 +79,50 @@ namespace CodexUsageMonitor
         {
             enabled = days != null;
             ToggleButton.Content = enabled ? "停用并清空" : "开启记录";
-            Subtitle.Text = "当前账号 · " + (enabled ? "本地加密记录" : "尚未开启记录");
-            State.Text = enabled ? "悬停查看每天末次读数。仅在此账号使用期间采样。" :
-                "开启后仅为此账号在本机加密保存最近七天的额度摘要。";
+            State.Text = !enabled ? "暂无记录。可为此账号开启本地加密记录。" :
+                IsLive ? "此账号的实时额度读数会在本机加密保存。" :
+                "点击账号页的「刷新额度」即可更新此账号的记录，无需切换登录。";
             days = days ?? new List<QuotaDay>();
-            bool usePersonal = current.ForDuration(300) == null && current.PersonalLimit != null;
-            ShortHeading.Text = usePersonal ? "个人额度消耗" : "5 小时消耗";
-            if (current.ForDuration(300) == null && !usePersonal)
-                State.Text += " 本次未返回 5 小时窗口。";
-            Func<QuotaDay, WindowUsage> primary = d => usePersonal ? d.Personal : d.Short;
-            double scale = Math.Max(100, days.Select(d => Math.Max(primary(d).Observed ?? 0, d.Week.Observed ?? 0))
+            var columns = new List<Func<QuotaDay, WindowUsage>>();
+            var names = new List<string>();
+            Action<string, Func<QuotaDay, WindowUsage>, bool> add = (name, select, present) =>
+            {
+                if (!present && !days.Any(day => select(day).Remaining.HasValue || select(day).Observed.HasValue)) return;
+                names.Add(name);
+                columns.Add(select);
+            };
+            add("5 小时", d => d.Short, current != null && current.ForDuration(300) != null);
+            add("每周", d => d.Week, current != null && current.ForDuration(10080) != null);
+            add("个人限额", d => d.Personal, current != null && current.PersonalLimit != null);
+            if (columns.Count == 0)
+            {
+                add("5 小时", d => d.Short, true);
+                add("每周", d => d.Week, true);
+            }
+            ColumnHeaders.ItemsSource = names;
+            double scale = Math.Max(100, days.SelectMany(day => columns.Select(get => get(day).Observed ?? 0))
                 .DefaultIfEmpty(0).Max());
             DateTime today = DateTime.Today;
             Days.ItemsSource = Enumerable.Range(0, 7).Select(offset =>
             {
                 var date = QuotaDay.DayKey(today.AddDays(-offset));
                 var day = days.FirstOrDefault(d => d.Date == date);
-                var shortLimit = day == null ? new WindowUsage() : primary(day);
-                var weekly = day == null ? new WindowUsage() : day.Week;
                 return new
                 {
                     Date = offset == 0 ? "今天" : date.Substring(5),
-                    ShortText = shortLimit.Observed.HasValue ? shortLimit.Observed.Value.ToString() : "—",
-                    ShortRatio = (shortLimit.Observed ?? 0) / scale,
-                    ShortTip = Remaining(shortLimit),
-                    WeekText = weekly.Observed.HasValue ? weekly.Observed.Value.ToString() : "—",
-                    WeekRatio = (weekly.Observed ?? 0) / scale,
-                    WeekTip = Remaining(weekly)
+                    Time = day == null ? "" : new DateTime(day.At, DateTimeKind.Utc).ToLocalTime().ToString("HH:mm"),
+                    Metrics = columns.Select(get =>
+                    {
+                        var window = day == null ? new WindowUsage() : get(day);
+                        return new
+                        {
+                            Used = window.Observed.HasValue ? "消耗 " + window.Observed.Value : "消耗 —",
+                            Left = window.Remaining.HasValue ? "余 " + window.Remaining.Value + "%" : "余 —",
+                            Ratio = (window.Observed ?? 0) / scale
+                        };
+                    }).ToList()
                 };
             }).ToList();
-        }
-
-        private static string Remaining(WindowUsage window)
-        {
-            return window.Remaining.HasValue ? "末次剩余 " + window.Remaining.Value + "%" : "当天暂无读数";
         }
     }
 }

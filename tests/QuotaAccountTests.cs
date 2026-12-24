@@ -25,7 +25,9 @@ namespace CodexUsageMonitor
                 Environment.SetEnvironmentVariable("CODEX_USAGE_MONITOR_CODEX_EXE", Assembly.GetExecutingAssembly().Location);
                 Environment.SetEnvironmentVariable("CODEX_ACCESS_TOKEN", "test-only-environment-override");
                 CheckMalformedResponses();
+                CheckAccountQuota();
                 CheckFinalResponseBeforeExit(home);
+                CheckQuotaPolling(home);
                 CheckSavedQuota(home);
                 CheckSwitchProtection(home);
                 CheckAlerts();
@@ -72,6 +74,82 @@ namespace CodexUsageMonitor
             File.Delete(mode);
         }
 
+        private static void CheckQuotaPolling(string home)
+        {
+            string mode = Path.Combine(home, "response-mode");
+            string log = Path.Combine(home, "read-modes");
+            SetLogin(home, "A");
+            File.WriteAllText(mode, "echo-updates");
+            File.WriteAllText(log, "");
+            try
+            {
+                int samples = 0, loggedOut = 0;
+                using (var service = new UsageMonitorService())
+                {
+                    service.SnapshotChanged += (sender, args) =>
+                    {
+                        if (args.Snapshot != null) Interlocked.Increment(ref samples);
+                    };
+                    service.StatusChanged += (sender, args) =>
+                    {
+                        if (args.Status.Message.Contains("请先登录")) Interlocked.Increment(ref loggedOut);
+                    };
+                    service.Start();
+                    WaitFor(() => Thread.VolatileRead(ref samples) != 0, "first quota read");
+                    Thread.Sleep(1300);
+                    string reads = File.ReadAllText(log);
+                    Console.WriteLine("Quota RPCs over 1.3s with an update burst per read: " + reads.Length);
+                    if (reads != "S") throw new Exception("Read notifications looped or requested unused reset-credit details");
+
+                    File.WriteAllText(mode, "post-updates");
+                    for (int i = 0; i < 40; i++) service.Refresh();
+                    WaitFor(() => Thread.VolatileRead(ref samples) >= 2, "manual refresh");
+                    Thread.Sleep(650);
+                    if (Thread.VolatileRead(ref samples) != 2)
+                        throw new Exception("Manual and post-read notification bursts were not coalesced");
+                    Thread.Sleep(5000);
+                    if (Thread.VolatileRead(ref samples) != 2)
+                        throw new Exception("Immediate post-response notifications triggered a delayed read loop");
+                    File.WriteAllText(mode, "later-update");
+                    service.Refresh();
+                    WaitFor(() => Thread.VolatileRead(ref samples) >= 3, "read before an independent update");
+                    File.Delete(mode);
+                    WaitFor(() => Thread.VolatileRead(ref samples) >= 4, "independent update after a read");
+                    service.Refresh();
+                    WaitFor(() => Thread.VolatileRead(ref samples) >= 5, "manual wake during notification cooldown");
+
+                    SetLogin(home, null);
+                    service.Refresh();
+                    WaitFor(() => Thread.VolatileRead(ref loggedOut) != 0, "file login removed");
+                    for (int i = 0; i < 5; i++) { service.Refresh(); Thread.Sleep(100); }
+                    if (File.ReadAllText(log) != "SSSSS")
+                        throw new Exception("A missing file login started quota polling");
+                    SetLogin(home, "B");
+                    WaitFor(() => Thread.VolatileRead(ref samples) >= 6, "automatic startup after file login");
+                    Thread.Sleep(500);
+                    if (File.ReadAllText(log) != "SSSSSS")
+                        throw new Exception("Credential change caused a redundant quota read");
+                }
+                File.WriteAllText(mode, "legacy-params");
+                File.WriteAllText(log, "");
+                using (var client = new AppServerClient())
+                {
+                    client.Start(home);
+                    client.ReadRateLimits(TimeSpan.FromSeconds(5));
+                    client.ReadRateLimits(TimeSpan.FromSeconds(5));
+                }
+                if (File.ReadAllText(log) != "SLL") throw new Exception("Legacy CLI fallback was missing or repeated");
+                Console.WriteLine("PASS lightweight rate reads, legacy fallback, notification and manual bursts, logout and relogin");
+            }
+            finally { File.Delete(mode); File.Delete(log); }
+        }
+
+        private static void SendUpdateBurst()
+        {
+            for (int i = 0; i < 12; i++)
+                Console.WriteLine(Json.Serialize(new { method = "account/rateLimits/updated" }));
+        }
+
         private static void CheckSavedQuota(string home)
         {
             string vault = Path.Combine(home, "overview");
@@ -84,20 +162,23 @@ namespace CodexUsageMonitor
             catch (InvalidOperationException) { rejected = true; }
             if (!rejected) throw new Exception("Active credential queried twice");
             SetLogin(home, "A");
+            var live = new UsageSnapshot { ProfileId = AccountProfileService.GetActiveIdentity(), FetchedAt = DateTimeOffset.Now };
+            live.Windows.Add(new RateWindow { WindowDurationMinutes = 300, RemainingPercent = 91 });
             string path = Path.Combine(home, "auth.json");
             string original = File.ReadAllText(path);
+            bool historyFailed;
             try
             {
                 Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", "renew-error");
                 bool failed = false;
-                try { accounts.ReadSavedQuota(id, CancellationToken.None); }
+                try { accounts.ReadSavedQuota(id, CancellationToken.None, true, out historyFailed); }
                 catch (InvalidOperationException) { failed = true; }
                 if (!failed) throw new Exception("Missing simulated quota failure");
                 foreach (string mode in new[] { "wrong-owner", "foreign-login" })
                 {
                     Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", mode);
                     rejected = false;
-                    try { accounts.ReadSavedQuota(id, CancellationToken.None); }
+                    try { accounts.ReadSavedQuota(id, CancellationToken.None, true, out historyFailed); }
                     catch (InvalidOperationException) { rejected = true; }
                     if (!rejected) throw new Exception("Quota accepted " + mode);
                 }
@@ -106,32 +187,83 @@ namespace CodexUsageMonitor
                 {
                     string signal = Path.Combine(home, "query-pending");
                     Environment.SetEnvironmentVariable("QUOTA_FIXTURE", home);
+                    Exception recordError = null;
+                    var record = new Thread(new ThreadStart(delegate
+                    {
+                        try
+                        {
+                            WaitFor(() => File.Exists(signal), "saved refresh started");
+                            accounts.History(live, HistoryAction.Refresh);
+                        }
+                        catch (Exception error) { recordError = error; }
+                    }));
                     var cancel = new Thread(new ThreadStart(delegate
                     {
                         for (int i = 0; i < 250 && !File.Exists(signal); i++) Thread.Sleep(20);
+                        Thread.Sleep(150);
                         stop.Cancel();
                     }));
+                    record.Start();
                     cancel.Start();
                     bool interrupted = false;
-                    try { accounts.ReadSavedQuota(id, stop.Token); }
+                    try { accounts.ReadSavedQuota(id, stop.Token, true, out historyFailed); }
                     catch (Exception) { interrupted = stop.IsCancellationRequested; }
                     cancel.Join();
+                    if (!record.Join(5000) || recordError != null ||
+                        accounts.History(live, HistoryAction.Read)[0].Short.Remaining != 91)
+                        throw new Exception("Concurrent live reading was lost during inactive refresh", recordError);
                     if (!interrupted || !File.Exists(signal)) throw new Exception("Saved quota request was not interrupted");
                     File.Delete(signal);
                 }
                 Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", "external");
                 rejected = false;
-                try { accounts.ReadSavedQuota(id, CancellationToken.None); }
+                try { accounts.ReadSavedQuota(id, CancellationToken.None, true, out historyFailed); }
                 catch (InvalidOperationException) { rejected = true; }
                 if (!rejected || AccountProfileService.GetActiveIdentity() != id)
                     throw new Exception("External login during an inactive query went unnoticed");
                 SetLogin(home, "A");
                 Environment.SetEnvironmentVariable("QUOTA_FIXTURE", null);
-                Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", null);
+                Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", "team");
                 UsageSnapshot reading = accounts.ReadSavedQuota(id, CancellationToken.None);
                 if (reading.ProfileId != id || reading.MostConstrainedWindow.RemainingPercent != 72 ||
                     File.ReadAllText(path) != original || Directory.GetDirectories(vault, "login-*", SearchOption.AllDirectories).Length != 0)
                     throw new Exception("Lost rotated login, changed active credentials or retained temporary login");
+                var card = new AccountQuota("free", reading, null);
+                if (!card.Plan.Contains("Business Pro Lite") || card.Included != "团队额度可用" ||
+                    card.Credits != "工作空间额度不可用" || !card.CreditsWarning)
+                    throw new Exception("A saved team account lost its independent workspace status");
+                if (accounts.History(id, HistoryAction.Read) != null)
+                    throw new Exception("Failed, cancelled or preflight quota created history");
+                reading = accounts.ReadSavedQuota(id, CancellationToken.None, true, out historyFailed);
+                var restarted = new AccountProfileService(home, vault, delegate { }, null);
+                var saved = restarted.History(id, HistoryAction.Read);
+                if (historyFailed || saved == null || saved.Count != 1 || saved[0].Short.Remaining != 72 ||
+                    saved[0].Short.Observed != null || saved[0].At != reading.FetchedAt.UtcTicks ||
+                    restarted.History(live, HistoryAction.Read)[0].Short.Remaining != 91)
+                    throw new Exception("First saved-account refresh was missing, fabricated usage or mixed accounts");
+                Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", "team-used");
+                accounts.ReadSavedQuota(id, CancellationToken.None, true, out historyFailed);
+                saved = restarted.History(id, HistoryAction.Read);
+                if (historyFailed || saved.Count != 1 || saved[0].Short.Remaining != 65 || saved[0].Short.Observed != 7)
+                    throw new Exception("Successive manual refreshes did not accumulate quota usage");
+                restarted.History(id, HistoryAction.Clear);
+                accounts.ReadSavedQuota(id, CancellationToken.None, true, out historyFailed);
+                if (historyFailed || accounts.History(id, HistoryAction.Read) != null)
+                    throw new Exception("Manual refresh ignored a disabled saved history");
+                restarted.History(id, HistoryAction.Enable);
+                if (accounts.History(id, HistoryAction.Read).Count != 0)
+                    throw new Exception("Re-enabling an inactive history replayed an old sample");
+                accounts.ReadSavedQuota(id, CancellationToken.None, true, out historyFailed);
+                if (historyFailed || restarted.History(id, HistoryAction.Read)[0].Short.Remaining != 65)
+                    throw new Exception("Resumed saved history was not populated");
+                string historyPath = Directory.GetFiles(vault, id + ".history", SearchOption.AllDirectories)[0];
+                File.WriteAllText(historyPath, "broken-fixture");
+                reading = accounts.ReadSavedQuota(id, CancellationToken.None, true, out historyFailed);
+                if (!historyFailed || reading.ForDuration(300).RemainingPercent != 65 ||
+                    File.ReadAllText(historyPath) != "broken-fixture" || File.ReadAllText(path) != original)
+                    throw new Exception("Corrupt history lost valid quota, replaced the history or changed login");
+                restarted.History(id, HistoryAction.Clear);
+                Console.WriteLine("PASS saved quota history, restart, daily deltas, disable, resume, failure and preflight isolation");
                 Environment.SetEnvironmentVariable("QUOTA_ISOLATED_TEST", "revoked");
                 bool blocked = false;
                 try { accounts.SwitchChecked(id, false); }
@@ -211,19 +343,38 @@ namespace CodexUsageMonitor
         {
             var alerts = new QuotaAlerts();
             var snapshot = new UsageSnapshot { ProfileId = "a" };
-            var window = new RateWindow { WindowDurationMinutes = 300, ResetsAt = DateTimeOffset.UtcNow.AddHours(1) };
+            var now = DateTimeOffset.UtcNow.AddDays(-1);
+            var window = new RateWindow { WindowDurationMinutes = 300, ResetsAt = now.AddHours(5) };
             snapshot.Windows.Add(window);
-            Func<int, int> read = percent => { window.RemainingPercent = percent; return alerts.Observe(snapshot); };
-            if (read(21) != 0 || read(20) != 20 || read(15) != 0 || read(10) != 10 ||
-                read(5) != 5 || read(0) != 0 || alerts.Observe(null) != 0 || read(5) != 0)
-                throw new Exception("Incorrect alert thresholds");
+            Func<int, int> read = percent => { window.RemainingPercent = percent; return alerts.Observe(snapshot, now); };
+            window.RemainingPercent = 20;
+            if (alerts.Observe(snapshot, now, lowEnabled: false) != 0 || alerts.LastLowAlertUtcTicks != 0)
+                throw new Exception("Disabled notification consumed the hourly allowance");
+            if (read(21) != 0 || read(20) != 20 || read(15) != 0 || read(10) != 0)
+                throw new Exception("Low quota alerts bypassed hourly cap");
+            var restarted = new QuotaAlerts(alerts.LastLowAlertUtcTicks);
+            now = now.AddHours(1).AddTicks(-1);
+            if (read(10) != 0 || restarted.Observe(snapshot, now) != 0)
+                throw new Exception("Cooldown ended early or was lost on restart");
+            now = now.AddTicks(1);
+            if (read(10) != 10 || restarted.Observe(snapshot, now) != 10 || read(5) != 0)
+                throw new Exception("A still-low threshold was dropped at the hour boundary");
+            now = now.AddHours(1);
+            if (read(5) != 5 || read(0) != 0 || alerts.Observe(null) != 0 || read(5) != 0 ||
+                !alerts.Recovered || alerts.LastLowAlertUtcTicks != now.UtcTicks)
+                throw new Exception("Recovery suppressed or counted as another low alert");
             snapshot.ProfileId = "b";
+            if (read(4) != 0) throw new Exception("Account change bypassed cooldown");
+            now = now.AddHours(1);
             if (read(4) != 5) throw new Exception("Alert suppressed for B");
             snapshot.ProfileId = "a";
+            now = now.AddHours(1);
             if (read(4) != 0) throw new Exception("Switch repeated alert");
             window.ResetsAt = window.ResetsAt.Value.AddHours(5);
             if (read(9) != 10) throw new Exception("New cycle alert suppressed");
-            Console.WriteLine("PASS 20/10/5 alerts, skipped thresholds, reconnect, distinct accounts and new window");
+            window.ResetsAt = window.ResetsAt.Value.AddHours(5);
+            if (read(4) != 0) throw new Exception("New cycle bypassed cooldown");
+            Console.WriteLine("PASS 20/10/5 alerts, rolling hour, restart, disabled alerts, skipped thresholds and account switches");
 
             read(0);
             snapshot.ProfileId = "b";
@@ -240,7 +391,87 @@ namespace CodexUsageMonitor
             if (!alerts.Recovered) throw new Exception("Missing actual recovery");
             read(81);
             if (alerts.Recovered) throw new Exception("Duplicate recovery");
+            read(0);
+            snapshot.OrdinaryUsageAllowed = false;
+            read(50);
+            if (alerts.Recovered) throw new Exception("Percentage rose but the server still denied use");
+            snapshot.OrdinaryUsageAllowed = null;
+            read(50);
+            if (alerts.Recovered) throw new Exception("Omitted permission cleared an explicit denial");
+            snapshot.OrdinaryUsageAllowed = true;
+            snapshot.RateLimitReachedType = "workspace_member_credits_depleted";
+            read(50);
+            if (!alerts.Recovered) throw new Exception("Included quota recovered independently of workspace credit");
+            read(50);
+            if (alerts.Recovered) throw new Exception("Duplicated permission recovery");
             Console.WriteLine("PASS recovery is scoped to an exhausted account and all confirmed windows");
+        }
+
+        private static void CheckAccountQuota()
+        {
+            Func<object, UsageSnapshot> parse = value => RateLimitParser.Parse(
+                Json.Deserialize<Dictionary<string, object>>(Json.Serialize(value)));
+            var data = parse(new
+            {
+                ordinaryUsageAllowed = false,
+                rateLimitsByLimitId = new
+                {
+                    alternate = new { planType = "plus", credits = new { unlimited = true, hasCredits = true } },
+                    codex = new
+                    {
+                        planType = "self_serve_business_prolite", rateLimitReachedType = "workspace_member_credits_depleted",
+                        primary = new { usedPercent = 100, windowDurationMins = 10080 },
+                        individualLimit = new { limit = "50", remainingPercent = 100 },
+                        credits = new { hasCredits = false, unlimited = false }
+                    }
+                }
+            });
+            var card = new AccountQuota("plus", data, null, true);
+            if (!card.Plan.Contains("团队版") || !card.IncludedWarning || !card.CreditsWarning ||
+                !card.Credits.Contains("余额已用尽") || !card.ReadTime.Contains("上次") ||
+                card.Windows.Count != 2 || card.Windows[0].Percent != 0 || card.Windows[1].Percent != 100)
+                throw new Exception("Depleted workspace appeared usable or personal spending cap hid weekly quota");
+
+            foreach (string plan in new[] { "free", "plus", "pro", "prolite", "promax", "go" })
+            {
+                var personal = parse(new { rateLimits = new { planType = plan, credits = new { hasCredits = false } } });
+                card = new AccountQuota("team", personal, null);
+                if (!card.Plan.StartsWith("个人版") || card.Credits != null || card.IncludedWarning)
+                    throw new Exception("Personal plan incorrectly showed a workspace: " + plan);
+            }
+            var missing = parse(new { rateLimits = new { planType = "unknown" } });
+            card = new AccountQuota("team", missing, null);
+            if (card.Plan != "团队版 · Team" || card.Credits != "工作空间额度未返回" || card.CreditsWarning)
+                throw new Exception("No credits information must not imply depletion");
+            card = new AccountQuota("business", null, "查询失败");
+            if (card.Included != "查询失败" || card.Credits != null || card.ReadTime != null)
+                throw new Exception("Failed read fabricated workspace data");
+
+            var limited = parse(new { rateLimits = new { planType = "enterprise", spendControlReached = true,
+                credits = new { hasCredits = true, balance = "8" } } });
+            card = new AccountQuota(null, limited, null);
+            if (!card.CreditsWarning || !card.Credits.Contains("消费上限"))
+                throw new Exception("Spend limit masked by a positive balance");
+            var unlimited = parse(new { rateLimits = new { planType = "team", credits = new { unlimited = true },
+                individualLimit = new { limit = "unlimited", remainingPercent = 100 } } });
+            card = new AccountQuota(null, unlimited, null);
+            if (unlimited.PersonalLimit != null || card.Windows[0].Amount != "无限" ||
+                card.Credits != "工作空间额度无限" || card.Included.Contains("可用"))
+                throw new Exception("Unlimited cap reported as a percentage or inferred ordinary usage");
+            var fallback = parse(new { rateLimits = new { planType = "business",
+                credits = new { hasCredits = true, balance = "20" } },
+                rateLimitsByLimitId = new { codex = new { primary = new { usedPercent = 9, windowDurationMins = 300 } } } });
+            card = new AccountQuota("free", fallback, null);
+            if (card.Credits != "工作空间余额 20" || card.Windows.Count != 1 || card.Windows[0].Percent != 91)
+                throw new Exception("Default rate limit metadata lost or windows duplicated");
+            foreach (string role in new[] { "owner", "member" })
+            {
+                fallback.RateLimitReachedType = "workspace_" + role + "_usage_limit_reached";
+                card = new AccountQuota(null, fallback, null);
+                if (!card.Credits.Contains("用量上限") || !card.CreditsWarning)
+                    throw new Exception("Unrecognized workspace limit for " + role);
+            }
+            Console.WriteLine("PASS account plans, workspace restrictions, missing credits, default buckets and personal caps");
         }
 
         private static void CheckHistory(string home)
@@ -256,17 +487,20 @@ namespace CodexUsageMonitor
             var weekly = new RateWindow { WindowDurationMinutes = 10080, RemainingPercent = 34, ResetsAt = start.AddDays(5) };
             sample.Windows.Add(weekly);
             sample.Windows.Add(shortLimit);
-            string comparison = sample.ComparisonText();
-            if (!comparison.Contains("5h 87%") || !comparison.Contains("周 34%") ||
-                !comparison.Contains(weekly.ResetsAt.Value.ToString("MM-dd HH:mm")) ||
-                !comparison.Contains(shortLimit.ResetsAt.Value.ToString("MM-dd HH:mm")))
+            var comparison = new AccountQuota("plus", sample, null).Windows;
+            if (comparison.Count != 2 || comparison[0].Name != "5 小时" || comparison[0].Amount != "87%" ||
+                comparison[1].Name != "每周" || comparison[1].Amount != "34%" ||
+                !comparison[1].Reset.Contains(weekly.ResetsAt.Value.ToString("MM-dd HH:mm")) ||
+                !comparison[0].Reset.Contains(shortLimit.ResetsAt.Value.ToString("MM-dd HH:mm")))
                 throw new Exception("Window comparison is ambiguous");
             var mixed = new UsageSnapshot { ProfileId = id, FetchedAt = start };
             mixed.Windows.Add(weekly);
             mixed.Windows.Add(new RateWindow { Kind = RateWindowKind.SpendingLimit, RemainingPercent = 74,
                 ResetsAt = start.AddDays(2) });
-            if (mixed.ComparisonText().Contains("5h") || !mixed.ComparisonText().Contains("个人 74%") ||
-                !mixed.ComparisonText().Contains("周 34%")) throw new Exception("Missing-window comparison failed");
+            comparison = new AccountQuota("team", mixed, null).Windows;
+            if (comparison.Count != 2 || comparison[0].Name != "每周" || comparison[0].Amount != "34%" ||
+                comparison[1].Name != "个人限额" || comparison[1].Amount != "74%")
+                throw new Exception("Missing-window comparison failed");
             var mixedDays = new List<QuotaDay>();
             QuotaDay.Observe(mixedDays, mixed);
             mixed.FetchedAt = start.AddMinutes(5);
@@ -274,6 +508,23 @@ namespace CodexUsageMonitor
             QuotaDay.Observe(mixedDays, mixed);
             if (mixedDays[0].Personal.Observed != 4 || mixedDays[0].Short.Remaining.HasValue)
                 throw new Exception("Personal usage mixed with 5h window");
+            var personal = mixed.PersonalLimit;
+            mixed.Windows.Remove(personal);
+            mixed.FetchedAt = start.AddMinutes(10);
+            QuotaDay.Observe(mixedDays, mixed);
+            if (mixedDays[0].Personal.Remaining.HasValue || mixedDays[0].Personal.Observed != 4)
+                throw new Exception("Missing window retained a stale reading or lost the measured usage");
+            mixed.Windows.Add(personal);
+            personal.RemainingPercent = 36;
+            mixed.FetchedAt = start.AddMinutes(15);
+            QuotaDay.Observe(mixedDays, mixed);
+            if (mixedDays[0].Personal.Observed != 4 || mixedDays[0].Personal.Remaining != 36)
+                throw new Exception("Missing samples counted as measured usage");
+            personal.ResetsAt = start.AddMinutes(20);
+            mixed.FetchedAt = start.AddMinutes(20);
+            QuotaDay.Observe(mixedDays, mixed);
+            if (mixedDays[0].Personal.Remaining.HasValue || mixedDays[0].Personal.Observed != 4)
+                throw new Exception("Expired window kept an invalid baseline");
             if (service.History(sample, HistoryAction.Record) != null || Directory.GetFiles(vault, "*.history", SearchOption.AllDirectories).Length != 0)
                 throw new Exception("History enabled without opt-in");
             service.History(sample, HistoryAction.Enable);
@@ -298,9 +549,21 @@ namespace CodexUsageMonitor
             if (service.History(sample, HistoryAction.Read) != null) throw new Exception("History mixed accounts");
             service.History(sample, HistoryAction.Enable);
             service.History(sample, HistoryAction.Clear);
-            if (service.History(sample, HistoryAction.Record) != null) throw new Exception("History recreated after clear");
+            if (service.History(sample, HistoryAction.Record) != null || service.History(sample, HistoryAction.Refresh) != null)
+                throw new Exception("History recreated after clear");
+            service.SaveCurrent();
+            SetLogin(home, "C");
+            sample.ProfileId = AccountProfileService.GetActiveIdentity();
+            if (service.History(sample, HistoryAction.Refresh)[0].Short.Remaining != 70)
+                throw new Exception("Manual refresh did not start live history");
+            foreach (var profile in service.ListAccounts())
+                if (!profile.IsActive && profile.Id != id) service.RemoveSaved(profile.Id);
+            if (Directory.GetFiles(vault, "*.history-off", SearchOption.AllDirectories).Length != 0)
+                throw new Exception("Deleted profile retained a history preference");
             service.RemoveSaved(id);
             if (File.Exists(file)) throw new Exception("Removed account retained history");
+            try { service.History(id, HistoryAction.Enable); throw new Exception("Removed profile recreated history"); }
+            catch (InvalidOperationException) { }
             for (int n = 1; n <= 10; n++)
             {
                 sample.FetchedAt = start.AddDays(n);
@@ -557,6 +820,10 @@ namespace CodexUsageMonitor
                     }
                     else if (Equals(request["method"], "account/rateLimits/read"))
                     {
+                        string log = Path.Combine(home, "read-modes");
+                        bool summary = JsonValue.GetBoolean(JsonValue.AsObject(JsonValue.Get(request, "params")),
+                            "excludeResetCreditDetails") == true;
+                        if (File.Exists(log)) File.AppendAllText(log, summary ? "S" : "L");
                         if (quotaLock == null)
                             quotaLock = File.Open(Path.Combine(home, "process.lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
                         int used = renewed ? 28 : account == "A" ? 13 : account == "B" ? 66 : 44;
@@ -573,6 +840,12 @@ namespace CodexUsageMonitor
                         {
                             string modePath = Path.Combine(home, "response-mode");
                             string mode = File.Exists(modePath) ? File.ReadAllText(modePath) : null;
+                            if (mode == "legacy-params" && request.ContainsKey("params"))
+                            {
+                                Console.WriteLine(Json.Serialize(new { id = id, error = new { code = -32602, message = "Invalid params" } }));
+                                continue;
+                            }
+                            if (mode == "echo-updates") SendUpdateBurst();
                             if (Path.GetFileName(home).StartsWith("login-", StringComparison.Ordinal))
                             {
                                 mode = Environment.GetEnvironmentVariable("QUOTA_ISOLATED_TEST");
@@ -610,13 +883,23 @@ namespace CodexUsageMonitor
                             var result = new Dictionary<string, object>();
                             if (mode != "legacy")
                                 result["accountId"] = mode == "wrong-owner" ? "other-workspace" : account;
-                            if (mode == "personal")
+                            if (mode == "team" || mode == "team-used")
+                            {
+                                result["ordinaryUsageAllowed"] = true;
+                                result["rateLimits"] = new { planType = "self_serve_business_prolite",
+                                    primary = new { usedPercent = mode == "team-used" ? 35 : used, windowDurationMins = 300,
+                                        resetsAt = (long)(DateTime.UtcNow.Date.AddDays(2) - new DateTime(1970, 1, 1)).TotalSeconds },
+                                    credits = new { hasCredits = false, unlimited = false } };
+                            }
+                            else if (mode == "personal")
                                 result["rateLimits"] = new { individualLimit = new { remainingPercent = 42, used = 58, limit = 100, resetsAt = 1800000000 } };
                             else if (mode == "no-windows")
                                 result["rateLimits"] = new { planType = "plus", primary = (object)null, secondary = (object)null };
                             else
                                 result["rateLimits"] = new { primary = new { usedPercent = mode == "wrong-owner" ? 98 : used, windowDurationMins = 300 } };
                             Console.WriteLine(Json.Serialize(new { id = id, result = result }));
+                            if (mode == "post-updates") SendUpdateBurst();
+                            if (mode == "later-update") { Thread.Sleep(900); SendUpdateBurst(); }
                             if (mode == "final-response") return 0;
                         }
                     }

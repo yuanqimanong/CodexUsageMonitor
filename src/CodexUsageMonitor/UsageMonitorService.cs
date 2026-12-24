@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 
@@ -10,6 +11,8 @@ namespace CodexUsageMonitor
         private readonly object gate = new object();
         private readonly ManualResetEvent stopEvent = new ManualResetEvent(false);
         private readonly AutoResetEvent refreshEvent = new AutoResetEvent(false);
+        private readonly AutoResetEvent quotaUpdateEvent = new AutoResetEvent(false);
+        private readonly Stopwatch sinceQuotaRead = new Stopwatch();
         private readonly Random random = new Random();
         private readonly string codexHome = Path.GetFullPath(LocalSessionReader.DefaultHome());
         private Thread worker;
@@ -21,6 +24,7 @@ namespace CodexUsageMonitor
         private bool paused;
         private bool disposed;
         private string credentialRevision;
+        private bool missingFileLogin;
         private string activeProfileId;
         private long authWriteTime;
         private long configWriteTime;
@@ -137,6 +141,9 @@ namespace CodexUsageMonitor
                     verifyIdentityBy = DateTime.UtcNow.AddSeconds(identity == "unavailable" ? 2 : 15);
                     bool changed = credentialRevision != null && credentialRevision != revision;
                     credentialRevision = revision;
+                    // Only an explicitly checked file store with no auth.json
+                    // yields an empty identity. Unknown stores still use the CLI.
+                    missingFileLogin = identity.Length == 0;
                     activeProfileId = identity.StartsWith("chatgpt-", StringComparison.Ordinal) ? identity : null;
                     if (changed) InvalidateLocked("账号登录已更新，正在读取额度…");
                     return accountId;
@@ -192,7 +199,9 @@ namespace CodexUsageMonitor
                     current = generation;
                     if (!paused && credentialRevision != null)
                     {
-                        if (credentialRevision.StartsWith("api-", StringComparison.Ordinal))
+                        if (missingFileLogin)
+                            PublishStatus("请先登录 Codex Desktop", false, false, current, true);
+                        else if (credentialRevision.StartsWith("api-", StringComparison.Ordinal))
                             PublishStatus("API key 没有 ChatGPT 订阅额度", false, false, current);
                         else
                         {
@@ -217,10 +226,20 @@ namespace CodexUsageMonitor
                     }
                     client.RateLimitsUpdated += HandleRateLimitsUpdated;
                     client.Start(codexHome);
-                    WaitHandle[] clientWake = { stopEvent, refreshEvent, client.ClosedWaitHandle };
+                    WaitHandle[] clientWake = { stopEvent, refreshEvent, client.ClosedWaitHandle, quotaUpdateEvent };
+                    WaitHandle[] urgentWake = { stopEvent, refreshEvent, client.ClosedWaitHandle };
                     while (!stopEvent.WaitOne(0) && current == Generation)
                     {
+                        lock (gate)
+                        {
+                            if (disposed || current != generation) break;
+                            // The full read covers any updates queued before its response.
+                            refreshEvent.Reset();
+                            quotaUpdateEvent.Reset();
+                            sinceQuotaRead.Reset();
+                        }
                         IDictionary<string, object> response = client.ReadRateLimits(TimeSpan.FromSeconds(15));
+                        lock (gate) sinceQuotaRead.Restart();
                         // Verify the file after the RPC. The local identity and workspace ID
                         // must come from the same read in case another client switched accounts.
                         string expectedAccountId = CheckCredentials(true);
@@ -231,9 +250,6 @@ namespace CodexUsageMonitor
                             if (expectedAccountId != null && responseAccountId != null &&
                                 !string.Equals(expectedAccountId, responseAccountId as string, StringComparison.Ordinal))
                             {
-                                // Discard refresh notifications from the wrong account; they
-                                // must not wake the retry loop and defeat reconnection backoff.
-                                refreshEvent.Reset();
                                 ClearSnapshotLocked("额度响应属于其他账号，正在重新连接…");
                                 current = generation;
                                 retryDelay = GetRetryDelaySeconds(++attempt);
@@ -247,6 +263,13 @@ namespace CodexUsageMonitor
                             PublishStatus("实时连接", true, false, current);
                         }
                         int reason = WaitHandle.WaitAny(clientWake, TimeSpan.FromMinutes(1));
+                        if (reason == 3)
+                        {
+                            // Coalesce independent pushes. Manual refresh and
+                            // credential changes bypass this cooldown.
+                            TimeSpan remaining = TimeSpan.FromSeconds(5) - sinceQuotaRead.Elapsed;
+                            if (remaining > TimeSpan.Zero) reason = WaitHandle.WaitAny(urgentWake, remaining);
+                        }
                         if (reason == 2)
                             throw new IOException("Codex app-server connection closed.");
                         if (reason == 1 && current == Generation) stopEvent.WaitOne(250);
@@ -292,8 +315,11 @@ namespace CodexUsageMonitor
         {
             lock (gate)
             {
-                if (!disposed && sender == activeClient && activeClientGeneration == generation)
-                    refreshEvent.Set();
+                // Some CLI versions echo the update directly before or after
+                // every reply. Debouncing alone would keep that loop alive.
+                if (!disposed && sender == activeClient && activeClientGeneration == generation &&
+                    sinceQuotaRead.IsRunning && sinceQuotaRead.ElapsedMilliseconds >= 250)
+                    quotaUpdateEvent.Set();
             }
         }
 
@@ -370,6 +396,7 @@ namespace CodexUsageMonitor
             if (worker == null || (worker != Thread.CurrentThread && worker.Join(6000)))
             {
                 refreshEvent.Close();
+                quotaUpdateEvent.Close();
                 stopEvent.Close();
             }
         }

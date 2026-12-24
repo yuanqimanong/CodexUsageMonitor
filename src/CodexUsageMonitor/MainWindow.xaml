@@ -163,7 +163,8 @@
                                            FontFamily="Segoe UI Light" FontSize="44" Text="--%"
                                            Foreground="{DynamicResource PrimaryTextBrush}"/>
                                 <StackPanel Grid.Column="1" Margin="18,0,0,0" VerticalAlignment="Center">
-                                    <TextBlock Text="剩余用量" FontFamily="Microsoft YaHei UI" FontSize="12"
+                                    <TextBlock x:Name="QuotaCaption" Text="剩余用量" FontFamily="Microsoft YaHei UI" FontSize="12"
+                                               TextTrimming="CharacterEllipsis"
                                                Foreground="{DynamicResource SecondaryTextBrush}"/>
                                     <TextBlock x:Name="FetchedText" Margin="0,5,0,0" FontSize="11"
                                                Text="等待 Codex 数据" TextTrimming="CharacterEllipsis"

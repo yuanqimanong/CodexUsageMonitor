@@ -85,8 +85,14 @@ namespace CodexUsageMonitor
         public void MarkIncomplete()
         {
             incomplete = true;
+            ResetInterval();
+        }
+
+        private void ResetInterval()
+        {
             requestStart = null;
             responseEnd = null;
+            nextRequestStart = null;
             pendingTools.Clear();
         }
 
@@ -120,22 +126,17 @@ namespace CodexUsageMonitor
             {
                 if (type == "task_started" || type == "turn_started")
                 {
+                    ResetInterval();
                     requestStart = timestamp;
-                    responseEnd = null;
-                    pendingTools.Clear();
                     active = true;
                     lifecycleObserved = true;
-                    nextRequestStart = null;
                     state = "正在响应";
                 }
                 else if (type == "task_complete" || type == "turn_complete" || type == "turn_aborted")
                 {
-                    requestStart = null;
-                    responseEnd = null;
-                    pendingTools.Clear();
+                    ResetInterval();
                     active = false;
                     lifecycleObserved = true;
-                    nextRequestStart = null;
                     state = type == "turn_aborted" ? "已中断" : "已完成";
                 }
                 else if (type == "token_count")
@@ -190,8 +191,7 @@ namespace CodexUsageMonitor
             else if (recordType == "compacted")
             {
                 // Compaction can change counters and introduces an unobservable request boundary.
-                requestStart = null;
-                responseEnd = null;
+                ResetInterval();
             }
         }
 
@@ -229,19 +229,21 @@ namespace CodexUsageMonitor
             return Snapshot(DateTimeOffset.UtcNow);
         }
 
+        internal bool IsRunning(DateTimeOffset now)
+        {
+            return active && lastEvent.HasValue && (now - lastEvent.Value).TotalMinutes <= 5;
+        }
+
         internal SessionMetrics Snapshot(DateTimeOffset now)
         {
-            string currentState = state;
-            bool recent = lastEvent.HasValue && (now - lastEvent.Value).TotalMinutes <= 5;
-            if (active && !recent)
-                currentState = "暂无新记录";
+            bool running = IsRunning(now);
             return new SessionMetrics
             {
                 Total = total,
                 Model = model,
-                State = currentState,
+                State = active && !running ? "暂无新记录" : state,
                 Incomplete = incomplete,
-                IsRunning = active && recent,
+                IsRunning = running,
                 Samples = samples.ToList()
             };
         }

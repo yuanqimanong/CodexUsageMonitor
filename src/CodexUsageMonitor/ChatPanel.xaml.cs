@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -21,7 +22,7 @@ namespace CodexUsageMonitor
         private LocalSessionReader reader;
         private bool disposed;
         private bool dialogOpen;
-        private int generation;
+        private CancellationTokenSource pendingRead;
 
         public string DataDirectory { get; private set; }
         public bool IsInteracting { get { return dialogOpen; } }
@@ -49,14 +50,18 @@ namespace CodexUsageMonitor
             worker.DoWork += delegate(object sender, DoWorkEventArgs args)
             {
                 ReadRequest request = (ReadRequest)args.Argument;
-                request.Result = request.Reader.Read();
+                request.Result = request.Reader.Read(request.Cancellation);
                 args.Result = request;
             };
             worker.RunWorkerCompleted += ReadCompleted;
             IsVisibleChanged += delegate
             {
                 if (IsVisible && !disposed) { timer.Start(); RefreshCatalog(); }
-                else timer.Stop();
+                else
+                {
+                    timer.Stop();
+                    if (pendingRead != null) pendingRead.Cancel();
+                }
             };
         }
 
@@ -64,7 +69,7 @@ namespace CodexUsageMonitor
         {
             DataDirectory = string.IsNullOrWhiteSpace(directory) ? LocalSessionReader.DefaultHome() : directory;
             reader = new LocalSessionReader(DataDirectory);
-            generation++;
+            if (pendingRead != null) pendingRead.Cancel();
             cards.Clear();
             UpdateContentHeight();
         }
@@ -72,27 +77,32 @@ namespace CodexUsageMonitor
         public void RefreshCatalog()
         {
             if (disposed || !IsVisible || reader == null || worker.IsBusy) return;
-            worker.RunWorkerAsync(new ReadRequest { Reader = reader, Generation = generation });
+            pendingRead = new CancellationTokenSource();
+            worker.RunWorkerAsync(new ReadRequest { Reader = reader, Cancellation = pendingRead.Token });
         }
 
         private void ReadCompleted(object sender, RunWorkerCompletedEventArgs args)
         {
-            if (disposed) return;
+            bool cancelled = pendingRead.IsCancellationRequested;
+            pendingRead.Dispose();
+            pendingRead = null;
+            if (disposed || !IsVisible) return;
+            if (cancelled) { RefreshCatalog(); return; }
             if (args.Error != null)
             {
                 ShowError("暂时无法读取会话，将自动重试。");
                 return;
             }
             ReadRequest request = (ReadRequest)args.Result;
-            if (request.Generation != generation) { RefreshCatalog(); return; }
             if (request.Result.Error != null) { ShowError(request.Result.Error); return; }
 
+            double previousHeight = PreferredHeight;
             UpdateCards(request.Result.Sessions);
             SessionCount.Text = "正在运行 · " + cards.Count;
             EmptyState.Visibility = cards.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             EmptyTitle.Text = "还没有正在运行的会话";
             EmptyHint.Text = "在 Codex 中发送一条消息，卡片会自动出现在这里。";
-            UpdateContentHeight();
+            if (previousHeight != PreferredHeight) UpdateContentHeight();
         }
 
         private void UpdateCards(IList<RunningSession> running)
@@ -150,18 +160,21 @@ namespace CodexUsageMonitor
         {
             disposed = true;
             timer.Stop();
+            if (pendingRead != null) pendingRead.Cancel();
         }
 
         private sealed class ReadRequest
         {
             public LocalSessionReader Reader;
-            public int Generation;
+            public CancellationToken Cancellation;
             public SessionReadResult Result;
         }
     }
 
     internal sealed class SessionCard : INotifyPropertyChanged
     {
+        private SessionMetrics previous;
+        private string previousModel;
         public string Id { get; set; }
         public string Title { get; private set; }
         public string Detail { get; private set; }
@@ -179,6 +192,11 @@ namespace CodexUsageMonitor
         public void Update(RunningSession running)
         {
             SessionMetrics metrics = running.Metrics;
+            // The reader reuses immutable snapshots until new complete events arrive.
+            // Sidebar renames and catalog model changes still need to reach bindings.
+            if (previous == metrics && Title == running.Session.Title && previousModel == running.Session.Model) return;
+            previous = metrics;
+            previousModel = running.Session.Model;
             SpeedSample latest = metrics.Samples.LastOrDefault();
             Title = running.Session.Title;
             Detail = (metrics.Model ?? running.Session.Model ?? "模型未记录") + " · " + metrics.State +

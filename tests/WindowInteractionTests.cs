@@ -56,6 +56,7 @@ internal static class WindowInteractionTests
             CheckCompactGeometry(window);
             CheckThemesAndChrome(window);
             CheckAccountManagement(window, fixture);
+            CheckAccountHistory(window);
             CheckQuotaReset(window);
             CheckCaptureCleanup(window);
             CheckCardOrder((ChatPanel)window.FindName("ChatView"));
@@ -115,6 +116,7 @@ internal static class WindowInteractionTests
             Pump();
             var dialog = (Window)Field(window, "aboutWindow").GetValue(window);
             Require(dialog != null && dialog.IsVisible && !window.IsVisible, "About must work with the monitor hidden");
+            CheckToolWindow(dialog);
             string version = "v" + assembly.GetName().Version.ToString(3);
             Require(((TextBlock)dialog.FindName("VersionText")).Text == version &&
                 ((TextBlock)window.FindName("VersionText")).Text == version, "About and quota versions differ from the EXE");
@@ -143,7 +145,13 @@ internal static class WindowInteractionTests
         object settings = store.GetType().GetMethod("Load").Invoke(store, null);
         Require((string)settings.GetType().GetProperty("ActiveTab").GetValue(settings, null) == "Accounts",
             "Loading legacy update settings reset other preferences");
+        var lastAlert = settings.GetType().GetProperty("LastLowAlertUtcTicks");
+        Require((long)lastAlert.GetValue(settings, null) == 0, "Legacy settings should allow the first low quota warning");
+        long timestamp = DateTime.UtcNow.Ticks;
+        lastAlert.SetValue(settings, timestamp, null);
         store.GetType().GetMethod("Save").Invoke(store, new[] { settings });
+        Require((long)lastAlert.GetValue(store.GetType().GetMethod("Load").Invoke(store, null), null) == timestamp,
+            "Saving settings lost the low quota warning time");
         string saved = File.ReadAllText(path);
         Require(!saved.Contains("CheckUpdates") && !saved.Contains("LastUpdateCheckUtcTicks"),
             "Obsolete automatic check settings persisted");
@@ -203,6 +211,8 @@ internal static class WindowInteractionTests
                 surface.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseEnterEvent });
                 Require(((DispatcherTimer)Field(startup, "expandTimer").GetValue(startup)).IsEnabled,
                     "First hover did not arm expansion");
+                CheckToolWindow(startup);
+                CheckCountdown(startup);
             }
             Pass("startup " + (expectedEdge ?? "tray") + ", registered=" + registered +
                 ", snap=" + snapEnabled + ", trayOnly=" + trayOnly);
@@ -304,6 +314,7 @@ internal static class WindowInteractionTests
 
     private static void CheckAccountManagement(MainWindow window, string fixture)
     {
+        RaiseClick((Button)window.FindName("AccountsTab"));
         AccountsPanel panel = (AccountsPanel)window.FindName("AccountsView");
         ItemsControl list = (ItemsControl)panel.FindName("AccountList");
         Type info = typeof(AccountsPanel).Assembly.GetType("CodexUsageMonitor.AccountProfileInfo", true);
@@ -337,15 +348,42 @@ internal static class WindowInteractionTests
         object quota = Activator.CreateInstance(quotaType, true);
         quotaType.GetProperty("ProfileId").SetValue(quota, "test-0", null);
         quotaType.GetProperty("UnlimitedCredits").SetValue(quota, true, null);
+        quotaType.GetProperty("PlanType").SetValue(quota, "business", null);
         var publish = panel.GetType().GetMethod("SetCurrentQuota", PrivateInstance);
         publish.Invoke(panel, new object[] { quota });
-        var currentQuota = (TextBlock)panel.FindName("CurrentQuota");
-        Require(currentQuota.Text.Contains("无限"), "The active account shows live quota");
+        var currentQuota = (ContentPresenter)panel.FindName("CurrentQuota");
+        var currentPlan = (TextBlock)panel.FindName("CurrentPlan");
+        var credits = currentQuota.Content.GetType().GetProperty("Credits");
+        Require(currentPlan.Text.Contains("Business") &&
+            (string)credits.GetValue(currentQuota.Content, null) == "工作空间额度无限", "The active account shows live quota");
         quotaType.GetProperty("ProfileId").SetValue(quota, "test-1", null);
         publish.Invoke(panel, new object[] { quota });
-        Require(!currentQuota.Text.Contains("无限"), "A different account's reading cannot appear in the active card");
+        Require(currentPlan.Text.Contains("Plus") && credits.GetValue(currentQuota.Content, null) == null,
+            "A different account's plan and workspace quota cannot appear in the active card");
         publish.Invoke(panel, new object[] { null });
         Pass("account page quota verified against active identity");
+
+        // Two profiles with the same masked email must retain distinct plans and workspace states.
+        var readings = (IDictionary)Field(panel, "readings").GetValue(panel);
+        var readingType = readings.GetType().GetGenericArguments()[1];
+        var reading = Activator.CreateInstance(readingType, true);
+        quotaType.GetProperty("UnlimitedCredits").SetValue(quota, false, null);
+        quotaType.GetProperty("RateLimitReachedType").SetValue(quota, "workspace_member_credits_depleted", null);
+        readingType.GetField("Snapshot").SetValue(reading, quota);
+        readings.Add("test-1", reading);
+        render.Invoke(panel, new object[] { accounts });
+        var quotaProperty = list.Items[0].GetType().GetProperty("Quota");
+        var team = quotaProperty.GetValue(list.Items[0], null);
+        var other = quotaProperty.GetValue(list.Items[1], null);
+        Require(((string)credits.GetValue(team, null)).Contains("工作空间额度不可用") &&
+            credits.GetValue(other, null) == null && currentPlan.Text.Contains("Plus"), "Saved workspace quota isolation");
+        var scroller = (ScrollViewer)panel.FindName("AccountScroller");
+        panel.Measure(new Size(460, 260));
+        panel.Arrange(new Rect(0, 0, 460, 260));
+        panel.UpdateLayout();
+        Require(scroller.ViewportHeight > 0 && scroller.ScrollableWidth == 0 &&
+            ((Button)panel.FindName("QuotaButton")).ActualWidth > 0, "The short account view scrolls vertically only");
+        Pass("saved account workspace isolation and short account view");
         Require(list.Items.Count == 11 && ((ScrollViewer)panel.FindName("AccountScroller")).ScrollableHeight > 0,
             "All other saved accounts remain reachable by scrolling");
         for (int i = 9; i <= 10; i++)
@@ -433,13 +471,90 @@ internal static class WindowInteractionTests
         Pass("pending login survives tab changes and cancels without changing the active account");
     }
 
-    private static Button FindButton(DependencyObject parent)
+    private static void CheckAccountHistory(MainWindow window)
+    {
+        var panel = (AccountsPanel)window.FindName("AccountsView");
+        var list = (ItemsControl)panel.FindName("AccountList");
+        var assembly = typeof(AccountsPanel).Assembly;
+        Type info = assembly.GetType("CodexUsageMonitor.AccountProfileInfo", true);
+        Array accounts = Array.CreateInstance(info, 3);
+        string[] ids = { "chatgpt-" + new string('1', 64), "chatgpt-" + new string('2', 64), "api-" + new string('3', 64) };
+        for (int i = 0; i < accounts.Length; i++)
+        {
+            var account = Activator.CreateInstance(info, true);
+            info.GetProperty("Id").SetValue(account, ids[i], null);
+            info.GetProperty("ShortId").SetValue(account, ids[i].Substring(ids[i].Length - 8), null);
+            info.GetProperty("Kind").SetValue(account, i == 2 ? "API key" : "ChatGPT", null);
+            info.GetProperty("IsActive").SetValue(account, i == 0, null);
+            info.GetProperty("IsSaved").SetValue(account, true, null);
+            accounts.SetValue(account, i);
+        }
+        panel.GetType().GetMethod("Render", PrivateInstance | BindingFlags.DeclaredOnly)
+            .Invoke(panel, new object[] { accounts });
+        Call(panel, "UpdateButtons");
+        for (int i = 0; i < 2; i++)
+        {
+            var row = (FrameworkElement)list.ItemTemplate.LoadContent();
+            row.DataContext = list.Items[i];
+            row.Measure(new Size(440, panel.PreferredHeight));
+            row.Arrange(new Rect(row.DesiredSize));
+            Pump();
+            var button = FindButton(row, "七天趋势");
+            Require(button != null && button.IsEnabled == (i == 0), "History action for saved ChatGPT and API key");
+            if (i == 0) RaiseClick(button);
+        }
+        var chart = (Window)Field(window, "historyWindow").GetValue(window);
+        var days = (ItemsControl)chart.FindName("Days");
+        PumpUntil(() => days.Items.Count == 7);
+        Require(((TextBlock)chart.FindName("Subtitle")).Text.Contains("22222222"),
+            "Inactive history must open before the first network refresh");
+        var snapshot = Activator.CreateInstance(assembly.GetType("CodexUsageMonitor.UsageSnapshot", true), true);
+        snapshot.GetType().GetProperty("ProfileId").SetValue(snapshot, ids[0], null);
+        window.GetType().GetMethod("UpdateHistory", PrivateInstance).Invoke(window, new[] { snapshot });
+        Pump();
+        Require(chart.IsVisible, "Ordinary live polls must not close another account's history");
+
+        var dayType = assembly.GetType("CodexUsageMonitor.QuotaDay", true);
+        var samples = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(dayType));
+        var parsed = assembly.GetType("CodexUsageMonitor.RateLimitParser").GetMethod("Parse").Invoke(null, new object[] {
+            new Dictionary<string, object> { { "rateLimits", new Dictionary<string, object> {
+                { "primary", new Dictionary<string, object> { { "usedPercent", 80 }, { "windowDurationMins", 10080 } } },
+                { "individualLimit", new Dictionary<string, object> { { "remainingPercent", 75 } } }
+            } } }
+        });
+        dayType.GetMethod("Observe").Invoke(null, new object[] { samples, parsed });
+        chart.GetType().GetMethod("Render", PrivateInstance | BindingFlags.DeclaredOnly).Invoke(chart, new object[] { samples });
+        Pump();
+        var headers = (ItemsControl)chart.FindName("ColumnHeaders");
+        var metrics = (IList)days.Items[0].GetType().GetProperty("Metrics").GetValue(days.Items[0], null);
+        Require(headers.Items.Count == 2 && (string)headers.Items[1] == "个人限额" &&
+            (string)metrics[0].GetType().GetProperty("Left").GetValue(metrics[0], null) == "余 20%" &&
+            (string)metrics[1].GetType().GetProperty("Left").GetValue(metrics[1], null) == "余 75%",
+            "Stored weekly and personal readings must be visible without another sample");
+        object personal = dayType.GetProperty("Personal").GetValue(samples[0], null);
+        personal.GetType().GetProperty("Remaining").SetValue(personal, null, null);
+        personal.GetType().GetProperty("Observed").SetValue(personal, 6, null);
+        chart.GetType().GetMethod("Render", PrivateInstance | BindingFlags.DeclaredOnly).Invoke(chart, new object[] { samples });
+        metrics = (IList)days.Items[0].GetType().GetProperty("Metrics").GetValue(days.Items[0], null);
+        Require(headers.Items.Count == 2 && (string)headers.Items[1] == "个人限额" &&
+            (string)metrics[1].GetType().GetProperty("Used").GetValue(metrics[1], null) == "消耗 6" &&
+            (string)metrics[1].GetType().GetProperty("Left").GetValue(metrics[1], null) == "余 —",
+            "A gap must retain already measured usage without showing an outdated balance");
+        RaiseClick((Button)panel.FindName("CurrentHistoryButton"));
+        var current = (Window)Field(window, "historyWindow").GetValue(window);
+        Require(!chart.IsVisible && ((TextBlock)current.FindName("Subtitle")).Text.Contains("11111111"),
+            "Current history button must retarget the chart to the selected profile");
+        current.Close();
+        Pass("per-account history buttons, offline charts, first sample and live poll isolation");
+    }
+
+    private static Button FindButton(DependencyObject parent, string content = null)
     {
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
         {
             DependencyObject child = VisualTreeHelper.GetChild(parent, i);
-            Button result = child as Button ?? FindButton(child);
-            if (result != null) return result;
+            Button result = child as Button ?? FindButton(child, content);
+            if (result != null && (content == null || Equals(result.Content, content))) return result;
         }
         return null;
     }
@@ -456,6 +571,53 @@ internal static class WindowInteractionTests
         DateTime deadline = DateTime.UtcNow.AddSeconds(8);
         while (!done() && DateTime.UtcNow < deadline) { Pump(); Thread.Sleep(10); }
         Require(done(), "UI worker did not reach the expected state");
+    }
+
+    private static void CheckToolWindow(Window window)
+    {
+        IntPtr handle = new WindowInteropHelper(window).Handle;
+        long style = GetWindowLongPtr(handle, -20).ToInt64();
+        Require(!window.ShowInTaskbar && (style & 0x80) != 0 && (style & 0x40000) == 0,
+            window.GetType().Name + " is not excluded from Alt+Tab and the taskbar, style=" + style.ToString("x"));
+        Require((style & 0x08000000) == 0, "Tool windows must support keyboard input");
+        if (window is MainWindow) Require((style & 0x80000) != 0, "Transparent window lost its layered style");
+    }
+
+    private static void CheckCountdown(MainWindow window)
+    {
+        var timer = (DispatcherTimer)Field(window, "countdownTimer").GetValue(window);
+        var parser = typeof(MainWindow).Assembly.GetType("CodexUsageMonitor.RateLimitParser").GetMethod("Parse");
+        long reset = (long)(DateTime.UtcNow.AddHours(2).AddSeconds(30) - new DateTime(1970, 1, 1)).TotalSeconds;
+        var primary = new Dictionary<string, object> {
+            { "usedPercent", 22 }, { "windowDurationMins", 300 }, { "resetsAt", reset } };
+        var bucket = new Dictionary<string, object> { { "primary", primary } };
+        var result = new Dictionary<string, object> { { "rateLimits", bucket } };
+        Field(window, "snapshot").SetValue(window, parser.Invoke(null, new object[] { result }));
+        Call(window, "RenderSnapshot");
+        Require(!timer.IsEnabled, "Compact mode should not count down");
+        Call(window, "ShowExpandedPanel");
+        CheckToolWindow(window);
+        Require(timer.IsEnabled && timer.Interval.TotalSeconds > 5 && timer.Interval.TotalSeconds <= 31,
+            "Hours should only update when the displayed minute changes");
+        RaiseClick((Button)window.FindName("ChatTab"));
+        Require(!timer.IsEnabled, "Hidden quota page should not count down");
+        RaiseClick((Button)window.FindName("QuotaTab"));
+        Require(timer.IsEnabled, "Quota tab did not restart the countdown");
+        Call(window, "EnterCompactMode");
+        Require(!timer.IsEnabled, "Collapse left a background countdown running");
+        Call(window, "ShowExpandedPanel");
+        window.Hide();
+        Require(!timer.IsEnabled, "Tray-only mode left a background countdown running");
+        window.ShowActivated = false;
+        window.Show();
+        CheckToolWindow(window);
+        Require(timer.IsEnabled, "Restoring the window did not restart its visible countdown");
+        primary["resetsAt"] = reset - 86400;
+        Field(window, "snapshot").SetValue(window, parser.Invoke(null, new object[] { result }));
+        Call(window, "RenderSnapshot");
+        Require(!timer.IsEnabled && ((TextBlock)window.FindName("PrimaryWindowText")).Text.Contains("等待刷新"),
+            "Expired quota still has a countdown");
+        Pass("tool window survives expand, collapse and restore, countdown runs only while needed");
     }
 
     private static void CheckQuotaReset(MainWindow window)
@@ -476,11 +638,18 @@ internal static class WindowInteractionTests
         var tray = (Forms.NotifyIcon)Field(window, "trayIcon").GetValue(window);
         Require(((TextBlock)window.FindName("MiniRemainingText")).Text == "∞" && tray.Text.Contains("100%"),
             "Starting account has a visible quota on the mini panel and tray");
+        var icon = tray.Icon;
+        Call(window, "RenderSnapshot");
+        Require(ReferenceEquals(icon, tray.Icon), "Identical quota recreated the native tray icon");
+        RaiseClick((Button)window.FindName("ThemeButton"));
+        Require(!ReferenceEquals(icon, tray.Icon), "A new theme retained the previous tray color");
+        Pass("tray icon reused for identical values, replaced for theme changes");
 
         var historyButton = (Button)window.FindName("HistoryButton");
         Require(historyButton.IsEnabled, "History requires a verified account");
         RaiseClick(historyButton);
         var history = (Window)Field(window, "historyWindow").GetValue(window);
+        CheckToolWindow(history);
         var days = (ItemsControl)history.FindName("Days");
         PumpUntil(() => days.Items.Count == 7);
         Require(((Button)history.FindName("ToggleButton")).Content.ToString() == "开启记录",
@@ -500,6 +669,26 @@ internal static class WindowInteractionTests
         Pass("seven-day history is opt-in and closes on account change");
 
         generation = (int)service.GetType().GetProperty("Generation").GetValue(service, null);
+        string id = "chatgpt-" + new string('b', 64);
+        var panel = (AccountsPanel)window.FindName("AccountsView");
+        panel.RefreshLiveQuota(id);
+        panel.RefreshLiveQuota(null);
+        var statusType = typeof(MainWindow).Assembly.GetType("CodexUsageMonitor.MonitorStatus", true);
+        var statusArgs = typeof(MainWindow).Assembly.GetType("CodexUsageMonitor.MonitorStatusEventArgs", true);
+        var status = Activator.CreateInstance(statusType, "正在连接 Codex…", false, false);
+        statusType.GetProperty("ProfileId").SetValue(status, id, null);
+        var statusChanged = window.GetType().GetMethod("Service_StatusChanged", PrivateInstance);
+        statusChanged.Invoke(window, new object[] { service, Activator.CreateInstance(statusArgs, status, generation) });
+        changed.Invoke(window, new object[] { service, Activator.CreateInstance(argsType, null, generation) });
+        Pump();
+        Require((string)Field(window, "refreshHistoryId").GetValue(window) == id,
+            "A reconnect discarded the first manual history request");
+        statusType.GetProperty("LoginRequired").SetValue(status, true, null);
+        statusChanged.Invoke(window, new object[] { service, Activator.CreateInstance(statusArgs, status, generation) });
+        Pump();
+        Require(Field(window, "refreshHistoryId").GetValue(window) == null,
+            "Explicit logout retained a pending history request");
+        Pass("manual history request survives reconnect but clears on logout");
         var bucket = new Dictionary<string, object> { { "planType", "plus" }, { "individualLimit",
             new Dictionary<string, object> { { "remainingPercent", 42 } } } };
         var result = new Dictionary<string, object> { { "rateLimits", bucket } };
@@ -511,6 +700,15 @@ internal static class WindowInteractionTests
                 ((TextBlock)window.FindName("MiniRemainingText")).Text == "42" && tray.Text.Contains("42%") &&
                 ((TextBlock)window.FindName("PrimaryWindowText")).Text.Contains("个人额度"),
             "Personal-only quota appears in the expanded, compact and tray displays");
+        result["ordinaryUsageAllowed"] = false;
+        snapshot = parser.Invoke(null, new object[] { result });
+        changed.Invoke(window, new object[] { service, Activator.CreateInstance(argsType, snapshot, generation) });
+        Pump();
+        Require(((TextBlock)window.FindName("QuotaCaption")).Text.Contains("套餐受限") &&
+            ((Grid)window.FindName("CompactPanel")).ToolTip.ToString().Contains("套餐受限") &&
+            tray.Text.Contains("套餐受限") && tray.Text.Contains("42%"),
+            "Positive personal percentage hid the ordinary-use restriction");
+        result.Remove("ordinaryUsageAllowed");
         bucket.Remove("individualLimit");
         snapshot = parser.Invoke(null, new object[] { result });
         changed.Invoke(window, new object[] { service, Activator.CreateInstance(argsType, snapshot, generation) });
@@ -518,7 +716,7 @@ internal static class WindowInteractionTests
         Require(((TextBlock)window.FindName("RemainingText")).Text == "--%" &&
                 ((TextBlock)window.FindName("MiniRemainingText")).Text == "--" && !tray.Text.Contains("42%") &&
                 ((TextBlock)window.FindName("PrimaryWindowText")).Text.Contains("暂未提供") &&
-                ((TextBlock)window.FindName("PlanText")).Text.Contains("PLUS"),
+                ((TextBlock)window.FindName("PlanText")).Text.Contains("PLUS") && !tray.Text.Contains("套餐受限"),
             "A successful snapshot without windows clears the old percentage and keeps the available plan");
         Pass("personal-only and unavailable windows on all quota surfaces");
     }
@@ -786,6 +984,8 @@ internal static class WindowInteractionTests
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr(IntPtr handle, int index);
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr handle, out NativeRect rect);
     [DllImport("user32.dll")]

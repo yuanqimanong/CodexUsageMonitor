@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.1.0
+
+- Show personal and team plans, included usage and workspace credits separately on the redesigned accounts page.
+- Save successful account refreshes as local, per-account encrypted summaries. Open a seven-day trend from each account and remember opt-outs across refreshes.
+- Limit low-quota notifications to one per rolling hour across accounts and restarts. Check usage permission before announcing recovery.
+- Keep the floating monitor, About and quota history out of Alt+Tab. Pause hidden countdowns, reuse tray icons and cancel session scans when the page closes.
+- Coalesce quota notifications, pause polling after file logout and reuse buffers for active session logs. Fix missing quota samples, reconnects and session timing after interruptions.
+
 ## 3.0.0
 
 - Report the standalone CLI sandbox result separately from desktop verification. Surface Windows launch errors 3 and 1920 without exposing raw RPC messages.

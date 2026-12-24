@@ -122,6 +122,13 @@ namespace CodexUsageMonitor
             return path;
         }
 
+        private string HistoryOffPath(string id)
+        {
+            string path = Path.ChangeExtension(ProfilePath(id), ".history-off");
+            CheckPath(path);
+            return path;
+        }
+
         public void RemoveSaved(string id)
         {
             CheckFileStore(true);
@@ -132,6 +139,7 @@ namespace CodexUsageMonitor
                 string label = LabelPath(id);
                 string pet = PetPreferencePath(id);
                 string history = HistoryPath(id);
+                string historyOff = HistoryOffPath(id);
                 Credential live = ReadLive(AuthPath);
                 if (live != null && live.Info.Id == id)
                     throw new InvalidOperationException("不能移除当前账号，请先切换到其他账号。");
@@ -139,6 +147,7 @@ namespace CodexUsageMonitor
                 // live login, sandbox, native pet files and sessions are never targets.
                 File.Delete(label);
                 File.Delete(history);
+                File.Delete(historyOff);
                 File.Delete(pet);
                 File.Delete(previous);
                 File.Delete(primary);

@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="关于" Icon="/CodexUsageMonitor;component/Assets/CodexUsageMonitor.ico"
         Width="376" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStyle="ToolWindow" ShowInTaskbar="False"
         WindowStartupLocation="CenterScreen" PreviewKeyDown="Window_PreviewKeyDown"
         Background="{DynamicResource SurfaceBrush}" Foreground="{DynamicResource PrimaryTextBrush}"
         FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True">
