@@ -47,6 +47,7 @@ namespace CodexUsageMonitor
         private int stopRequested;
         private int disposeState;
         private bool initialized;
+        private bool legacyRateParams;
 
         public AppServerClient()
         {
@@ -200,7 +201,20 @@ namespace CodexUsageMonitor
                 throw new InvalidOperationException("Codex app-server is not connected.");
             }
 
-            return Call("account/rateLimits/read", null, timeout);
+            const string method = "account/rateLimits/read";
+            if (legacyRateParams) return Call(method, null, timeout);
+
+            // We display ordinary usage and workspace credits, never the separate
+            // list of redeemable reset credits. Older CLIs can require no params.
+            var elapsed = Stopwatch.StartNew();
+            try { return Call(method, new { excludeResetCreditDetails = true }, timeout); }
+            catch (InvalidParamsException)
+            {
+                legacyRateParams = true;
+                TimeSpan remaining = timeout - elapsed.Elapsed;
+                if (remaining <= TimeSpan.Zero) throw new TimeoutException("Codex quota request timed out.");
+                return Call(method, null, remaining);
+            }
         }
 
         // A standalone CLI can use a different runner from the Store desktop.
@@ -364,11 +378,10 @@ namespace CodexUsageMonitor
 
                 if (request.Error != null)
                 {
-                    throw new InvalidOperationException(
-                        string.Format(
-                            "Codex request '{0}' failed: {1}",
-                            method,
-                            DescribeRpcError(request.Error)));
+                    string description = string.Format("Codex request '{0}' failed: {1}", method, DescribeRpcError(request.Error));
+                    if (JsonValue.GetInt32(request.Error, "code") == -32602)
+                        throw new InvalidParamsException(description);
+                    throw new InvalidOperationException(description);
                 }
 
                 return request.Result ?? new Dictionary<string, object>();
@@ -403,11 +416,14 @@ namespace CodexUsageMonitor
             try
             {
                 StreamReader reader = process.StandardOutput;
+                var buffer = new StringBuilder(512, MaximumMessageLength);
                 string line;
-                while ((line = ReadBoundedLine(
-                    reader,
-                    MaximumMessageLength)) != null)
+                while ((line = ReadBoundedLine(reader, buffer)) != null)
                 {
+                    // Reuse the common small buffer, but do not pin large config
+                    // responses for the lifetime of an idle monitoring process.
+                    if (buffer.Capacity > 16384) buffer = new StringBuilder(512, MaximumMessageLength);
+                    else buffer.Clear();
                     if (line.Length == 0)
                     {
                         continue;
@@ -524,14 +540,8 @@ namespace CodexUsageMonitor
             }
         }
 
-        private static string ReadBoundedLine(
-            StreamReader reader,
-            int maximumLength)
+        private static string ReadBoundedLine(StreamReader reader, StringBuilder line)
         {
-            StringBuilder line = new StringBuilder(
-                Math.Min(maximumLength, 4096),
-                maximumLength);
-
             while (true)
             {
                 int value = reader.Read();
@@ -554,7 +564,7 @@ namespace CodexUsageMonitor
                     return line.ToString();
                 }
 
-                if (line.Length >= maximumLength)
+                if (line.Length >= MaximumMessageLength)
                 {
                     throw new InvalidDataException(
                         "Codex app-server returned an oversized message.");
@@ -726,6 +736,11 @@ namespace CodexUsageMonitor
             serializer.MaxJsonLength = MaximumMessageLength;
             serializer.RecursionLimit = 64;
             return serializer;
+        }
+
+        private sealed class InvalidParamsException : InvalidOperationException
+        {
+            public InvalidParamsException(string message) : base(message) { }
         }
 
         private sealed class PendingRequest : IDisposable

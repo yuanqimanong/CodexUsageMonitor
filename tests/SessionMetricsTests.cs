@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace CodexUsageMonitor
@@ -20,11 +21,13 @@ namespace CodexUsageMonitor
             Run("legacy timing excludes parallel tools", LegacyToolTiming);
             Run("new timing excludes tools", NewToolTiming);
             Run("idle time never enters next turn", SeparateTurns);
+            Run("broken timing boundaries invalidate pending tools", BrokenIntervals);
             Run("missing fields stay unknown", MissingFields);
             Run("counter reset invalidates timing", CounterReset);
             Run("64-bit Token counters", LargeCounters);
             Run("bounded sample history", BoundedHistory);
             Run("incremental UTF-8 and partial lines", IncrementalRead);
+            Run("split UTF-8, maximum line and cancellation resume", BlockRead);
             Run("truncation and replacement reset state", Truncation);
             Run("oversized lines stay bounded", OversizedLine);
             Run("active turn completion and stale timeout", Lifecycle);
@@ -153,6 +156,23 @@ namespace CodexUsageMonitor
             Assert(parser.Snapshot().Incomplete, "malformed record hidden");
         }
 
+        private static void BrokenIntervals()
+        {
+            foreach (bool compacted in new[] { true, false })
+            {
+                SessionMetricsParser parser = new SessionMetricsParser();
+                Event(parser, 0, "task_started");
+                Tool(parser, 1, "function_call", "a");
+                Tool(parser, 3, "function_call_output", "a");
+                if (compacted) parser.ReadLine(Record(4, "compacted", new { type = "compacted" }));
+                else parser.MarkIncomplete();
+                Legacy(parser, 10, 100, 100, 100);
+                Legacy(parser, 15, 200, 200, 100);
+                Assert(parser.Snapshot().Samples[0].Seconds == null && parser.Snapshot().Samples[1].Seconds == 5,
+                    "request inherited timing from before a gap");
+            }
+        }
+
         private static void CounterReset()
         {
             SessionMetricsParser parser = new SessionMetricsParser();
@@ -217,6 +237,35 @@ namespace CodexUsageMonitor
                 File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(10));
                 reader.Read(path, lines.Add, () => lines.Clear(), () => { });
                 Assert(lines.SequenceEqual(new[] { "two" }), "same-length rewrite not reset");
+            });
+        }
+
+        private static void BlockRead()
+        {
+            WithFile(path =>
+            {
+                string split = new string('z', IncrementalJsonlReader.BufferSize - 1) + "测";
+                string maximum = new string('m', 2 * 1024 * 1024);
+                File.WriteAllText(path, split + "\n" + maximum + "\npartial", new UTF8Encoding(false));
+                IncrementalJsonlReader reader = new IncrementalJsonlReader();
+                List<string> lines = new List<string>();
+                int skipped = 0;
+                bool cancelled = false;
+                using (var stop = new CancellationTokenSource())
+                {
+                    try
+                    {
+                        reader.Read(new FileInfo(path), new byte[IncrementalJsonlReader.BufferSize],
+                            line => { lines.Add(line); stop.Cancel(); }, lines.Clear, () => skipped++, stop.Token);
+                    }
+                    catch (OperationCanceledException) { cancelled = true; }
+                }
+                Assert(cancelled && lines.SequenceEqual(new[] { split }), "cancellation did not stop at a block boundary");
+                reader.Read(path, lines.Add, lines.Clear, () => skipped++);
+                File.AppendAllText(path, " end\n");
+                reader.Read(path, lines.Add, lines.Clear, () => skipped++);
+                Assert(skipped == 0 && lines.SequenceEqual(new[] { split, maximum, "partial end" }),
+                    "cancelled scan lost or repeated bytes");
             });
         }
 
@@ -337,6 +386,7 @@ namespace CodexUsageMonitor
                 Assert(result.Sessions.All(item => item.Session.Id != "live-3"), "recently completed session leaked");
                 Assert(result.Sessions.First(item => item.Session.Id == "live-0").Session.Title == "Prompt 0",
                     "older catalogs without name lost their title");
+                SessionMetrics original = result.Sessions.First(item => item.Session.Id == "live-0").Metrics;
 
                 ExecuteSql(database, "ALTER TABLE threads ADD COLUMN name TEXT;" +
                     "UPDATE threads SET name='Sidebar name' WHERE id='live-0';" +
@@ -344,6 +394,8 @@ namespace CodexUsageMonitor
                 result = reader.Read();
                 Assert(result.Sessions.First(item => item.Session.Id == "live-0").Session.Title == "Sidebar name",
                     "sidebar name did not replace the initial prompt");
+                Assert(ReferenceEquals(original, result.Sessions.First(item => item.Session.Id == "live-0").Metrics),
+                    "renaming a chat rebuilt unchanged metrics");
                 Assert(result.Sessions.First(item => item.Session.Id == "live-1").Session.Title == "Prompt 1",
                     "empty sidebar name did not fall back to title");
                 Assert(result.Sessions.First(item => item.Session.Id == "live-2").Session.Title == "Prompt 2",
@@ -351,6 +403,18 @@ namespace CodexUsageMonitor
                 ExecuteSql(database, "UPDATE threads SET name='Renamed chat' WHERE id='live-0';");
                 Assert(reader.Read().Sessions.First(item => item.Session.Id == "live-0").Session.Title == "Renamed chat",
                     "renaming a running chat did not update its card");
+                ExecuteSql(database, "UPDATE threads SET name='" + new string('界', 12000) + "' WHERE id='live-0';");
+                result = reader.Read();
+                Assert(result.Sessions.Count == 3 && result.Sessions.First(item => item.Session.Id == "live-0").Session.Title.Length == 1024,
+                    "oversized title broke the catalog");
+                File.AppendAllText(Path.Combine(root, "sessions", "running-0.jsonl"),
+                    Record(1, "event_msg", new { type = "task_complete" }) + "\n");
+                bool cancelled = false;
+                try { reader.Read(new CancellationToken(true)); }
+                catch (OperationCanceledException) { cancelled = true; }
+                result = reader.Read();
+                Assert(cancelled && result.Sessions.Count == 2 && result.Sessions.All(item => item.Session.Id != "live-0"),
+                    "resuming after cancellation missed a completed session");
             }
             finally
             {

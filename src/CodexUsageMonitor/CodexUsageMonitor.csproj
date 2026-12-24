@@ -107,6 +107,7 @@
     <Compile Include="AccountProfileService.cs" />
     <Compile Include="AccountProfileService.Management.cs" />
     <Compile Include="AccountProfileService.Quota.cs" />
+    <Compile Include="AccountQuota.cs" />
     <Compile Include="AccountSwitchChecks.cs" />
     <Compile Include="QuotaHistory.cs" />
     <Page Include="QuotaHistoryWindow.xaml">

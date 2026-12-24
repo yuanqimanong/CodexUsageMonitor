@@ -43,6 +43,26 @@
             </Setter>
         </Style>
 
+        <Style x:Key="PanelScrollBar" TargetType="ScrollBar">
+            <Setter Property="Width" Value="7"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Track x:Name="PART_Track" Width="7" IsDirectionReversed="True" Orientation="Vertical">
+                            <Track.Thumb>
+                                <Thumb>
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border Background="{DynamicResource SurfaceBorderBrush}" CornerRadius="3" Margin="1"/>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="UsageProgressStyle" TargetType="{x:Type ProgressBar}">
             <Setter Property="Height" Value="7"/>
             <Setter Property="Maximum" Value="100"/>

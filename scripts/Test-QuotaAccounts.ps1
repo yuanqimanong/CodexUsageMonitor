@@ -13,6 +13,7 @@ $sources = @(
     'src\CodexUsageMonitor\AccountProfileService.cs'
     'src\CodexUsageMonitor\AccountProfileService.Management.cs'
     'src\CodexUsageMonitor\AccountProfileService.Quota.cs'
+    'src\CodexUsageMonitor\AccountQuota.cs'
     'src\CodexUsageMonitor\AccountSwitchChecks.cs'
     'src\CodexUsageMonitor\QuotaHistory.cs'
     'src\CodexUsageMonitor\CodexDesktopRestart.cs'

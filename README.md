@@ -8,16 +8,16 @@
 
 <p align="center">
   <strong>Windows 10 / 11 x64</strong> ·
-  <a href="https://github.com/yuanqimanong/CodexUsageMonitor/releases/tag/v3.0.0">v3.0.0 发布说明</a> ·
-  <a href="https://github.com/yuanqimanong/CodexUsageMonitor/tree/v3.0.0">源码标签</a> ·
+  <a href="https://github.com/yuanqimanong/CodexUsageMonitor/releases/tag/v3.1.0">v3.1.0 发布说明</a> ·
+  <a href="https://github.com/yuanqimanong/CodexUsageMonitor/tree/v3.1.0">源码标签</a> ·
   <a href="docs/USAGE.md">使用指南</a>
 </p>
 
 ## 下载与启动
 
-已安装并登录 Codex Desktop 的用户，下载 **[Windows x64 单文件 EXE](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.0.0/CodexUsageMonitor.exe)**，核对校验值后双击运行。无需管理员权限、Python 或额外的 API Key。EXE 未签名，[查看校验步骤](docs/USAGE.md#下载校验)。
+已安装并登录 Codex Desktop 的用户，下载 **[Windows x64 单文件 EXE](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.1.0/CodexUsageMonitor.exe)**，核对校验值后双击运行。无需管理员权限、Python 或额外的 API Key。EXE 未签名，[查看校验步骤](docs/USAGE.md#下载校验)。
 
-[**Releases**](https://github.com/yuanqimanong/CodexUsageMonitor/releases) · [便携 ZIP](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.0.0/CodexUsageMonitor-windows-x64.zip) · [Codex 插件](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.0.0/codex-usage-monitor-plugin.zip) · [SHA256SUMS.txt](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.0.0/SHA256SUMS.txt)
+[**Releases**](https://github.com/yuanqimanong/CodexUsageMonitor/releases) · [便携 ZIP](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.1.0/CodexUsageMonitor-windows-x64.zip) · [Codex 插件](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.1.0/codex-usage-monitor-plugin.zip) · [SHA256SUMS.txt](https://github.com/yuanqimanong/CodexUsageMonitor/releases/download/v3.1.0/SHA256SUMS.txt)
 
 - **首次使用**　将鼠标移到屏幕边缘的半圆上展开面板。看不到半圆时，双击系统托盘图标。
 - **已有安装**　右键托盘图标，打开 **关于 → 更新升级**。程序只在点击按钮时检查更新。
@@ -65,7 +65,7 @@ sandbox = "elevated"
 | --- | --- |
 | **额度** | 查看 5 小时、每周或个人额度的剩余比例和重置时间。可开启近 7 天趋势、低额度提醒和恢复提醒。 |
 | **会话** | 查看运行中的会话名称、模型、状态、Token/s，以及输入、缓存输入、输出和思考用量。 |
-| **账号** | 比较多个账号的额度，添加备注、检查登录和沙箱配置，切换时恢复各自的桌面宠物。 |
+| **账号** | 区分个人版和团队版，查看工作空间额度，刷新并保存各账号的七天趋势。支持备注、健康检查、切换账号和恢复桌面宠物。 |
 
 ## 切换账号
 

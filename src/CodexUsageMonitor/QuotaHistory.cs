@@ -18,9 +18,16 @@ namespace CodexUsageMonitor
 
         public void Add(RateWindow window, long at)
         {
-            if (window == null) return;
-            long? reset = window.ResetsAt.HasValue ? (long?)window.ResetsAt.Value.UtcTicks : null;
-            if (reset.HasValue && reset.Value <= at) return;
+            long? reset = window != null && window.ResetsAt.HasValue ? (long?)window.ResetsAt.Value.UtcTicks : null;
+            if (window == null || (reset.HasValue && reset.Value <= at))
+            {
+                // Preserve the day's measured usage, but break the comparison
+                // baseline so a later reading cannot bridge a gap.
+                Series = null;
+                Reset = null;
+                Remaining = null;
+                return;
+            }
             string series = window.Identity;
             // Do not interpolate across midnight, resets, model buckets or missing reset times.
             if (Remaining.HasValue && Series == series && reset.HasValue && Reset == reset)
@@ -71,48 +78,79 @@ namespace CodexUsageMonitor
         }
     }
 
-    internal enum HistoryAction { Read, Enable, Record, Clear }
+    internal enum HistoryAction { Read, Enable, Record, Refresh, Clear }
 
     internal sealed partial class AccountProfileService
     {
-        // The presence of a protected history file is the opt-in for this home + account.
-        // A late background sample must never recreate a disabled or removed history.
+        // Live results can arrive while a manual refresh owns the exclusive vault
+        // lease. Queue these workers locally rather than losing either sample.
+        private static readonly object historyGate = new object();
+
         internal List<QuotaDay> History(UsageSnapshot snapshot, HistoryAction action)
         {
-            string id = snapshot.ProfileId;
+            return History(snapshot.ProfileId, action, snapshot);
+        }
+
+        internal List<QuotaDay> History(string id, HistoryAction action, UsageSnapshot snapshot = null)
+        {
+            if (snapshot != null && snapshot.ProfileId != id)
+                throw new InvalidOperationException("额度归属不符。");
+            if ((action == HistoryAction.Record || action == HistoryAction.Refresh) && snapshot == null)
+                throw new InvalidOperationException("缺少额度读数。");
             string path = HistoryPath(id);
-            if (action != HistoryAction.Enable && !File.Exists(path)) return null;
+            if ((action == HistoryAction.Read || action == HistoryAction.Record) && !File.Exists(path)) return null;
+            lock (historyGate)
             using (LockVault())
             {
-                if (action == HistoryAction.Clear)
+                if (action == HistoryAction.Record || action == HistoryAction.Refresh || action == HistoryAction.Enable)
                 {
-                    File.Delete(path);
-                    return null;
+                    // Only an explicit enable can start an empty history without a
+                    // live sample. Never recreate a profile removed while the UI was open.
+                    if (action == HistoryAction.Enable && snapshot == null && ReadStored(ProfilePath(id), id) != null)
+                        return HistoryLocked(id, action, null);
+                    var active = ReadLive(AuthPath);
+                    if (active == null || active.Info.Id != id) throw new InvalidOperationException("当前账号已变化。");
                 }
-                bool exists = File.Exists(path);
-                if (!exists && action != HistoryAction.Enable) return null;
-                var serializer = new JavaScriptSerializer();
-                byte[] context = Encoding.UTF8.GetBytes(id);
-                var days = new List<QuotaDay>();
-                if (exists)
-                {
-                    byte[] data = ProtectedData.Unprotect(ReadBytes(path, 65536), context, DataProtectionScope.CurrentUser);
-                    days = serializer.Deserialize<List<QuotaDay>>(Encoding.UTF8.GetString(data));
-                    if (days == null || days.Count > 7 ||
-                        days.Any(d => d == null || d.Short == null || d.Week == null || d.Personal == null))
-                        throw new InvalidDataException("额度趋势数据无效。");
-                    QuotaDay.Trim(days, DateTime.Today);
-                }
-                if (action == HistoryAction.Read) return days;
-
-                var active = ReadLive(AuthPath);
-                if (active == null || active.Info.Id != id) throw new InvalidOperationException("当前账号已变化。");
-                if (days.Any(day => day.At >= snapshot.FetchedAt.UtcTicks)) return days;
-                QuotaDay.Observe(days, snapshot);
-                byte[] json = Encoding.UTF8.GetBytes(serializer.Serialize(days));
-                WriteAtomic(path, ProtectedData.Protect(json, context, DataProtectionScope.CurrentUser), exists, null);
-                return days;
+                return HistoryLocked(id, action, snapshot);
             }
+        }
+
+        // Called under the vault lease after validating the live or isolated identity.
+        private List<QuotaDay> HistoryLocked(string id, HistoryAction action, UsageSnapshot snapshot)
+        {
+            string path = HistoryPath(id);
+            string off = HistoryOffPath(id);
+            bool exists = File.Exists(path);
+            if (action == HistoryAction.Clear)
+            {
+                // Absence means "not sampled yet". An explicit opt-out must also
+                // survive a restart and the next manual refresh.
+                if (exists && !File.Exists(off)) WriteAtomic(off, new byte[0], false, null);
+                File.Delete(path);
+                return null;
+            }
+            if (!exists && (action == HistoryAction.Read || action == HistoryAction.Record)) return null;
+            if (action != HistoryAction.Enable && File.Exists(off)) return null;
+            var serializer = new JavaScriptSerializer();
+            byte[] context = Encoding.UTF8.GetBytes(id);
+            var days = new List<QuotaDay>();
+            if (exists)
+            {
+                byte[] data = ProtectedData.Unprotect(ReadBytes(path, 65536), context, DataProtectionScope.CurrentUser);
+                days = serializer.Deserialize<List<QuotaDay>>(Encoding.UTF8.GetString(data));
+                if (days == null || days.Count > 7 || days.Any(d => d == null ||
+                    d.At < 0 || d.At > DateTime.MaxValue.Ticks || d.Short == null || d.Week == null || d.Personal == null))
+                    throw new InvalidDataException("额度趋势数据无效。");
+                QuotaDay.Trim(days, DateTime.Today);
+            }
+            if (action == HistoryAction.Read) return days;
+            if (snapshot != null && !days.Any(day => day.At >= snapshot.FetchedAt.UtcTicks))
+                QuotaDay.Observe(days, snapshot);
+            else if (exists && action != HistoryAction.Enable) return days;
+            byte[] json = Encoding.UTF8.GetBytes(serializer.Serialize(days));
+            WriteAtomic(path, ProtectedData.Protect(json, context, DataProtectionScope.CurrentUser), exists, null);
+            if (action == HistoryAction.Enable) File.Delete(off);
+            return days;
         }
     }
 }

@@ -15,6 +15,7 @@ namespace CodexUsageMonitor
         public string Theme { get; set; }
         public bool? EdgeSnapEnabled { get; set; }
         public bool? QuotaAlertsEnabled { get; set; }
+        public long LastLowAlertUtcTicks { get; set; }
         public bool? QuotaRecoveryEnabled { get; set; }
         public string CodexDataDirectory { get; set; }
         public bool ChatView { get; set; }

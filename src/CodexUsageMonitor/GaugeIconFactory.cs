@@ -9,7 +9,12 @@ namespace CodexUsageMonitor
     {
         public static Icon Create(int? remainingPercent, Color? requestedAccent)
         {
-            Bitmap bitmap = new Bitmap(32, 32);
+            using (Bitmap bitmap = new Bitmap(32, 32))
+                return DrawIcon(bitmap, remainingPercent, requestedAccent);
+        }
+
+        private static Icon DrawIcon(Bitmap bitmap, int? remainingPercent, Color? requestedAccent)
+        {
             using (Graphics graphics = Graphics.FromImage(bitmap))
             {
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -86,7 +91,6 @@ namespace CodexUsageMonitor
             finally
             {
                 DestroyIcon(handle);
-                bitmap.Dispose();
             }
         }
 
