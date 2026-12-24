@@ -93,7 +93,7 @@ namespace CodexUsageMonitor
             };
             add("5 小时", d => d.Short, current != null && current.ForDuration(300) != null);
             add("每周", d => d.Week, current != null && current.ForDuration(10080) != null);
-            add("个人限额", d => d.Personal, current != null && current.PersonalLimit != null);
+            add("消费上限", d => d.Personal, current != null && current.PersonalLimit != null);
             if (columns.Count == 0)
             {
                 add("5 小时", d => d.Short, true);

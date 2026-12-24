@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.0
+
+- Request a graceful shutdown of the verified Microsoft Store desktop app when switching accounts. Skip stale activity records after clients exit and report blocking processes by PID.
+- Replace the system restart prompt with a themed confirmation that identifies the selected account. Clarify manual switching, saving and applying credentials, and align history and label actions.
+- Separate workspace member spending caps from included quotas and low-quota alerts. Fall back to the matching login's plan when a quota reply omits it and preserve the existing trend series.
+
 ## 3.1.0
 
 - Show personal and team plans, included usage and workspace credits separately on the redesigned accounts page.

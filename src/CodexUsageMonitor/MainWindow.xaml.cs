@@ -678,7 +678,7 @@ namespace CodexUsageMonitor
                         ? displayedRemaining.Value.ToString()
                         : "--";
             string caption = constrained != null && constrained.Kind == RateWindowKind.SpendingLimit
-                ? "个人限额剩余" : "剩余用量";
+                ? "消费上限剩余" : "剩余用量";
             if (snapshot.IncludedQuotaBlocked) caption = "套餐受限 · " + caption;
             QuotaCaption.Text = caption;
             CompactPanel.ToolTip =
@@ -738,6 +738,7 @@ namespace CodexUsageMonitor
                 BuildWindowLine(first, showBucket, now, ref nextChange);
             SecondaryWindowText.Text = second != null ? BuildWindowLine(second, showBucket, now, ref nextChange) :
                 !hasTimedWindow && snapshot.UnlimitedCredits == true ? "Credits 无限" :
+                !hasTimedWindow && first != null && snapshot.IsWorkspacePlan ? "成员上限不代表工作空间余额" :
                 !hasTimedWindow && first != null ? "Codex 暂未提供时间窗口" : "由 Codex app-server 实时同步";
 
             // Only a visible countdown needs a wake-up. Allow a small margin for

@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 namespace CodexUsageMonitor
 {
@@ -15,10 +17,32 @@ namespace CodexUsageMonitor
         private const string Family = "OpenAI.Codex_2p2nqsd0c76g0";
         private const string AppId = Family + "!App";
 
-        public static void Switch(Action apply)
+        public static void Preflight(Action ensureIdle)
         {
-            if (!Installed()) throw new InvalidOperationException("未找到 Microsoft Store 版 Codex，请使用普通切换。");
-            Execute(RequestClose, WaitForClients, apply, Launch);
+            if (!Installed()) throw new InvalidOperationException("未找到 Microsoft Store 版 Codex，请使用「手动切换」。");
+            using (var desktop = FindDesktop())
+                CheckActivity(desktop != null, ensureIdle, AccountProfileService.CheckClients);
+        }
+
+        // A stopped client can leave a recent, unpaired task_started in its log.
+        // With no client left to close, use the same process guard as manual switching.
+        internal static void CheckActivity(bool open, Action ensureIdle, Action checkClients)
+        {
+            if (open) ensureIdle();
+            else checkClients();
+        }
+
+        public static void Switch(Action ensureIdle, Action apply)
+        {
+            using (var desktop = FindDesktop())
+            {
+                CheckActivity(desktop != null, ensureIdle, AccountProfileService.CheckClients);
+                Execute(() => desktop != null && RequestClose(desktop), WaitForClients, apply, delegate
+                {
+                    // A vetoed close must not reopen the window on every retry.
+                    if (desktop == null || desktop.HasExited) Launch();
+                });
+            }
         }
 
         internal static void Execute(Func<bool> close, Action wait, Action apply, Action launch)
@@ -53,31 +77,102 @@ namespace CodexUsageMonitor
             return hr >= 0 && item != IntPtr.Zero;
         }
 
-        private static bool RequestClose()
+        // Electron can hide every top-level window in the tray. Identify its
+        // package root without depending on a visible HWND or closing helpers.
+        internal static Process FindDesktop()
         {
-            int session;
-            using (Process self = Process.GetCurrentProcess()) session = self.SessionId;
-            using (var owner = WindowsIdentity.GetCurrent())
+            var clients = AccountProfileService.CurrentClients();
+            if (clients.Count == 0) return null;
+            try
             {
-                foreach (string name in new[] { "ChatGPT", "Codex" })
+                var parents = ReadParents();
+                int root = 0;
+                foreach (var client in clients)
                 {
-                    bool sent = false;
-                    foreach (Process process in Process.GetProcessesByName(name))
-                    using (process)
-                    {
-                        try
-                        {
-                            if (sent || process.SessionId != session || process.MainWindowHandle == IntPtr.Zero ||
-                                !AccountProfileService.IsUserProcess(process.Id, owner.User) || !IsDesktop(process)) continue;
-                            sent = process.CloseMainWindow();
-                        }
-                        catch (InvalidOperationException) { } // Window disappeared.
-                        catch (Win32Exception) { } // An inaccessible process remains a switch blocker.
-                    }
-                    if (sent) return true;
+                    int parent;
+                    if (!parents.TryGetValue(client.Key, out parent) || clients.ContainsKey(parent)) continue;
+                    if (root != 0)
+                        throw new InvalidOperationException("检测到多个独立客户端。请先退出额外的桌面端或 CLI。"
+                            + "（PID " + root + "、" + client.Key + "）");
+                    root = client.Key;
                 }
+                if (root == 0)
+                {
+                    AccountProfileService.CheckClients();
+                    return null;
+                }
+                var desktop = Process.GetProcessById(root);
+                try
+                {
+                    // Keep the verified handle and creation time until the end
+                    // of the operation. Never target a new process reusing the PID.
+                    using (var owner = WindowsIdentity.GetCurrent())
+                    using (var self = Process.GetCurrentProcess())
+                    {
+                        if (desktop.SessionId != self.SessionId ||
+                            !AccountProfileService.IsUserProcess(root, owner.User) || !IsDesktop(desktop))
+                            throw new InvalidOperationException(clients[root] == "codex"
+                                ? "请先退出独立 Codex CLI（PID " + root + "），再切换账号。"
+                                : "无法确认桌面端身份（PID " + root + "）。请先手动退出该客户端。");
+                    }
+                    return desktop;
+                }
+                catch { desktop.Dispose(); throw; }
             }
-            return false;
+            catch (ArgumentException)
+            {
+                AccountProfileService.CheckClients();
+                return null;
+            }
+            catch (Win32Exception error)
+            {
+                throw new InvalidOperationException("无法核对桌面端进程，请手动退出 Codex 后再切换。", error);
+            }
+        }
+
+        private static Dictionary<int, int> ReadParents()
+        {
+            var parents = new Dictionary<int, int>();
+            using (var snapshot = CreateToolhelp32Snapshot(2, 0)) // TH32CS_SNAPPROCESS
+            {
+                if (snapshot.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                var entry = new ProcessEntry { Size = Marshal.SizeOf(typeof(ProcessEntry)) };
+                if (!Process32First(snapshot, ref entry)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                do { parents[entry.Id] = entry.ParentId; } while (Process32Next(snapshot, ref entry));
+                int error = Marshal.GetLastWin32Error();
+                if (error != 18) throw new Win32Exception(error); // ERROR_NO_MORE_FILES
+            }
+            return parents;
+        }
+
+        private static bool RequestClose(Process desktop)
+        {
+            if (desktop.HasExited) return false;
+            if (RequestGracefulExit(desktop)) return true;
+            if (desktop.HasExited) return true;
+            // Older systems may not have a working Restart Manager session.
+            if (desktop.CloseMainWindow()) return true;
+            throw new InvalidOperationException("无法请求 Codex 退出。请从系统托盘退出后再试。");
+        }
+
+        internal static bool RequestGracefulExit(Process desktop)
+        {
+            var target = new UniqueProcess { Id = desktop.Id, Started = desktop.StartTime.ToFileTimeUtc() };
+            uint session;
+            if (RmStartSession(out session, 0, new StringBuilder(33)) != 0) return false;
+            try
+            {
+                if (RmRegisterResources(session, 0, IntPtr.Zero, 1, new[] { target }, 0, IntPtr.Zero) != 0)
+                    return false;
+                // Request a normal application shutdown, including tray windows.
+                // No files, services, independent CLIs or forced shutdown flags.
+                int result = RmShutdown(session, 0, IntPtr.Zero);
+                if (result != 0 && !desktop.HasExited)
+                    throw new InvalidOperationException("Codex 未接受退出请求（Windows " + result +
+                        "）。请保存工作，从托盘退出后重试。");
+                return true;
+            }
+            finally { RmEndSession(session); }
         }
 
         internal static bool IsDesktop(Process process)
@@ -85,6 +180,11 @@ namespace CodexUsageMonitor
             var package = new StringBuilder(256);
             int length = package.Capacity;
             if (GetPackageFamilyName(process.Handle, ref length, package) != 0 || package.ToString() != Family) return false;
+            // Several application entries can share the same package and executable.
+            var identity = new StringBuilder(256);
+            length = identity.Capacity;
+            if (GetApplicationUserModelId(process.Handle, ref length, identity) != 0 || identity.ToString() != AppId)
+                return false;
             string app = process.MainModule.FileName;
             return app.EndsWith(@"\app\ChatGPT.exe", StringComparison.OrdinalIgnoreCase) ||
                 app.EndsWith(@"\app\Codex.exe", StringComparison.OrdinalIgnoreCase);
@@ -96,10 +196,10 @@ namespace CodexUsageMonitor
             while (true)
             {
                 try { AccountProfileService.CheckClients(); return; }
-                catch (InvalidOperationException)
+                catch (InvalidOperationException error)
                 {
                     if (clock.Elapsed >= TimeSpan.FromSeconds(12))
-                        throw new InvalidOperationException("客户端或 CLI 仍在运行，未切换账号。请从托盘退出并结束 CLI 后重试。");
+                        throw new InvalidOperationException("等待退出超时，未切换账号。" + error.Message);
                 }
                 Thread.Sleep(300);
             }
@@ -130,5 +230,36 @@ namespace CodexUsageMonitor
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         private static extern int GetPackageFamilyName(IntPtr process, ref int length, StringBuilder family);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int GetApplicationUserModelId(IntPtr process, ref int length, StringBuilder appId);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct ProcessEntry
+        {
+            public int Size, Usage, Id;
+            public IntPtr DefaultHeap;
+            public int Module, Threads, ParentId, Priority, Flags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Executable;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern SafeFileHandle CreateToolhelp32Snapshot(uint flags, uint processId);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool Process32First(SafeFileHandle snapshot, ref ProcessEntry entry);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool Process32Next(SafeFileHandle snapshot, ref ProcessEntry entry);
+
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
+        private struct UniqueProcess { public int Id; public long Started; }
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+        private static extern int RmStartSession(out uint session, int flags, StringBuilder key);
+        [DllImport("rstrtmgr.dll")]
+        private static extern int RmRegisterResources(uint session, uint fileCount, IntPtr files,
+            uint processCount, [In] UniqueProcess[] processes, uint serviceCount, IntPtr services);
+        [DllImport("rstrtmgr.dll")]
+        private static extern int RmShutdown(uint session, uint flags, IntPtr callback);
+        [DllImport("rstrtmgr.dll")]
+        private static extern int RmEndSession(uint session);
     }
 }

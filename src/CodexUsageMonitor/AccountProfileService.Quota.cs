@@ -74,7 +74,7 @@ namespace CodexUsageMonitor
                         object owner = JsonValue.Get(response, "accountId");
                         if (owner != null && !string.Equals(owner as string, original.AccountId, StringComparison.Ordinal))
                             throw new InvalidOperationException("额度归属不符。");
-                        snapshot = RateLimitParser.Parse(response);
+                        snapshot = RateLimitParser.ParseForAccount(response, original.Info.Plan);
                         snapshot.ProfileId = id;
                     }
                     finally { DeleteLoginDirectory(isolated); }

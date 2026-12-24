@@ -429,7 +429,8 @@ namespace CodexUsageMonitor
             var card = new AccountQuota("plus", data, null, true);
             if (!card.Plan.Contains("团队版") || !card.IncludedWarning || !card.CreditsWarning ||
                 !card.Credits.Contains("余额已用尽") || !card.ReadTime.Contains("上次") ||
-                card.Windows.Count != 2 || card.Windows[0].Percent != 0 || card.Windows[1].Percent != 100)
+                card.Windows.Count != 2 || card.Windows[0].Percent != 0 || card.Windows[1].Percent != 100 ||
+                card.Windows[1].Name != "成员上限" || !card.SpendingNote.Contains("工作空间"))
                 throw new Exception("Depleted workspace appeared usable or personal spending cap hid weekly quota");
 
             foreach (string plan in new[] { "free", "plus", "pro", "prolite", "promax", "go" })
@@ -455,9 +456,29 @@ namespace CodexUsageMonitor
             var unlimited = parse(new { rateLimits = new { planType = "team", credits = new { unlimited = true },
                 individualLimit = new { limit = "unlimited", remainingPercent = 100 } } });
             card = new AccountQuota(null, unlimited, null);
-            if (unlimited.PersonalLimit != null || card.Windows[0].Amount != "无限" ||
+            if (unlimited.PersonalLimit != null || card.Windows.Count != 0 || !card.SpendingNote.Contains("未设成员") ||
                 card.Credits != "工作空间额度无限" || card.Included.Contains("可用"))
                 throw new Exception("Unlimited cap reported as a percentage or inferred ordinary usage");
+            var member = parse(new { rateLimits = new { planType = "team", credits = new { hasCredits = false },
+                individualLimit = new { limit = "50", remainingPercent = 3 } },
+                rateLimitsByLimitId = new { codex = new { planType = "team" },
+                alternate = new { individualLimit = new { limit = "40", remainingPercent = 1 } } } });
+            var alerts = new QuotaAlerts();
+            member.ProfileId = "member";
+            if (member.PersonalLimit.RemainingPercent != 3 || member.MostConstrainedWindow != null ||
+                alerts.Observe(member) != 0 || member.Windows.Count != 1)
+                throw new Exception("Member spending ceiling became a plan allowance or mixed buckets");
+            var sparse = Json.Deserialize<Dictionary<string, object>>(
+                "{\"rateLimits\":{\"individualLimit\":{\"remainingPercent\":3}}}");
+            var fromLogin = RateLimitParser.ParseForAccount(sparse, "business");
+            fromLogin.ProfileId = "saved-team";
+            if (!fromLogin.IsWorkspacePlan || fromLogin.MostConstrainedWindow != null ||
+                fromLogin.PersonalLimit.RemainingPercent != 3 || alerts.Observe(fromLogin) != 0)
+                throw new Exception("A missing plan made a member limit trigger a low quota alert");
+            JsonValue.AsObject(sparse["rateLimits"])["planType"] = "plus";
+            var changedPlan = RateLimitParser.ParseForAccount(sparse, "business");
+            if (changedPlan.IsWorkspacePlan || changedPlan.MostConstrainedWindow.RemainingPercent != 3)
+                throw new Exception("Saved workspace plan masked a more recent personal plan");
             var fallback = parse(new { rateLimits = new { planType = "business",
                 credits = new { hasCredits = true, balance = "20" } },
                 rateLimitsByLimitId = new { codex = new { primary = new { usedPercent = 9, windowDurationMins = 300 } } } });
@@ -499,7 +520,7 @@ namespace CodexUsageMonitor
                 ResetsAt = start.AddDays(2) });
             comparison = new AccountQuota("team", mixed, null).Windows;
             if (comparison.Count != 2 || comparison[0].Name != "每周" || comparison[0].Amount != "34%" ||
-                comparison[1].Name != "个人限额" || comparison[1].Amount != "74%")
+                comparison[1].Name != "成员上限" || comparison[1].Amount != "74%")
                 throw new Exception("Missing-window comparison failed");
             var mixedDays = new List<QuotaDay>();
             QuotaDay.Observe(mixedDays, mixed);

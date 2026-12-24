@@ -393,7 +393,8 @@ internal static class WindowInteractionTests
             entry.Measure(new Size(440, panel.PreferredHeight));
             entry.Arrange(new Rect(entry.DesiredSize));
             Pump();
-            Button action = FindButton(entry);
+            Button action = FindButton(entry, i == 9 ? "使用备份" : "需登录");
+            Require(!FindButton(entry, "切换并重启").IsEnabled, "Restart allowed an unavailable archive");
             Require(action.IsEnabled == (i == 9) && Equals(action.Content, i == 9 ? "使用备份" : "需登录"),
                 "Damaged row action=" + action.Content + ", enabled=" + action.IsEnabled + ", index=" + i);
         }
@@ -411,10 +412,13 @@ internal static class WindowInteractionTests
         // Drive a real row button with a synthetic switch delegate. No active credential file is changed.
         var previous = panel.SwitchAccount;
         string selected = null;
-        panel.SwitchAccount = (id, restart) => selected = id;
+        bool withRestart = false;
+        panel.SwitchAccount = (id, restart) => { withRestart = restart; return selected = id; };
         try
         {
             Button reapply = (Button)panel.FindName("ReapplyButton");
+            Require(Equals(reapply.Content, "从存档应用") && Equals(((Button)panel.FindName("SaveButton")).Content, "保存到存档"),
+                "Archive actions no longer describe their direction");
             Require(reapply.Visibility == Visibility.Visible, "Saved active account can be reapplied from its card");
             RaiseClick(reapply);
             PumpUntil(() => !panel.IsInteracting);
@@ -422,10 +426,32 @@ internal static class WindowInteractionTests
 
             var row = (FrameworkElement)list.ItemTemplate.LoadContent();
             row.DataContext = list.Items[0];
-            Button button = FindButton(row);
+            row.Measure(new Size(440, panel.PreferredHeight));
+            row.Arrange(new Rect(row.DesiredSize));
+            Pump();
+            Button button = FindButton(row, "手动切换（先退出 Codex）");
+            Require(FindButton(row, "备注") != null && FindButton(row, "管理") == null,
+                "Inactive accounts should use the same label action");
             RaiseClick(button);
             PumpUntil(() => !panel.IsInteracting);
-            Require(selected == "test-1", "Switching targets the selected saved identity");
+            Require(selected == "test-1" && !withRestart, "Manual switching targets the selected saved identity");
+            selected = null;
+            Button restartButton = FindButton(row, "切换并重启");
+            RaiseClick(restartButton);
+            var prompt = (Border)panel.FindName("RestartPrompt");
+            Require(prompt.Visibility == Visibility.Visible && panel.IsInteracting && selected == null &&
+                !scroller.IsEnabled && ((TextBlock)panel.FindName("RestartTarget")).Text.Contains("Work") &&
+                ((TextBlock)panel.FindName("RestartDetail")).Text.Contains("00000001"),
+                "Missing confirmation, wrong identity or account switched before consent");
+            RaiseClick((Button)panel.FindName("CancelRestartButton"));
+            Require(prompt.Visibility == Visibility.Collapsed && !panel.IsInteracting && scroller.IsEnabled &&
+                selected == null, "Cancel triggered a switch or left account controls locked");
+            RaiseClick(restartButton);
+            RaiseClick((Button)panel.FindName("ConfirmRestartButton"));
+            PumpUntil(() => !panel.IsInteracting);
+            Require(selected == "test-1" && withRestart && prompt.Visibility == Visibility.Collapsed,
+                "Confirmed restart did not use the selected profile");
+            Pass("manual exit label, consistent actions, restart confirmation, cancel and accept");
         }
         finally { panel.SwitchAccount = previous; }
         Pass("empty accounts, active account, scrolling and selected-account switch");
@@ -527,7 +553,7 @@ internal static class WindowInteractionTests
         Pump();
         var headers = (ItemsControl)chart.FindName("ColumnHeaders");
         var metrics = (IList)days.Items[0].GetType().GetProperty("Metrics").GetValue(days.Items[0], null);
-        Require(headers.Items.Count == 2 && (string)headers.Items[1] == "个人限额" &&
+        Require(headers.Items.Count == 2 && (string)headers.Items[1] == "消费上限" &&
             (string)metrics[0].GetType().GetProperty("Left").GetValue(metrics[0], null) == "余 20%" &&
             (string)metrics[1].GetType().GetProperty("Left").GetValue(metrics[1], null) == "余 75%",
             "Stored weekly and personal readings must be visible without another sample");
@@ -536,7 +562,7 @@ internal static class WindowInteractionTests
         personal.GetType().GetProperty("Observed").SetValue(personal, 6, null);
         chart.GetType().GetMethod("Render", PrivateInstance | BindingFlags.DeclaredOnly).Invoke(chart, new object[] { samples });
         metrics = (IList)days.Items[0].GetType().GetProperty("Metrics").GetValue(days.Items[0], null);
-        Require(headers.Items.Count == 2 && (string)headers.Items[1] == "个人限额" &&
+        Require(headers.Items.Count == 2 && (string)headers.Items[1] == "消费上限" &&
             (string)metrics[1].GetType().GetProperty("Used").GetValue(metrics[1], null) == "消耗 6" &&
             (string)metrics[1].GetType().GetProperty("Left").GetValue(metrics[1], null) == "余 —",
             "A gap must retain already measured usage without showing an outdated balance");
@@ -698,7 +724,7 @@ internal static class WindowInteractionTests
         Pump();
         Require(((TextBlock)window.FindName("RemainingText")).Text == "42%" &&
                 ((TextBlock)window.FindName("MiniRemainingText")).Text == "42" && tray.Text.Contains("42%") &&
-                ((TextBlock)window.FindName("PrimaryWindowText")).Text.Contains("个人额度"),
+                ((TextBlock)window.FindName("PrimaryWindowText")).Text.Contains("消费上限"),
             "Personal-only quota appears in the expanded, compact and tray displays");
         result["ordinaryUsageAllowed"] = false;
         snapshot = parser.Invoke(null, new object[] { result });
@@ -709,6 +735,15 @@ internal static class WindowInteractionTests
             tray.Text.Contains("套餐受限") && tray.Text.Contains("42%"),
             "Positive personal percentage hid the ordinary-use restriction");
         result.Remove("ordinaryUsageAllowed");
+        bucket["planType"] = "business";
+        snapshot = parser.Invoke(null, new object[] { result });
+        changed.Invoke(window, new object[] { service, Activator.CreateInstance(argsType, snapshot, generation) });
+        Pump();
+        Require(((TextBlock)window.FindName("RemainingText")).Text == "--%" &&
+            ((TextBlock)window.FindName("MiniRemainingText")).Text == "--" && !tray.Text.Contains("42%") &&
+            ((TextBlock)window.FindName("PrimaryWindowText")).Text.Contains("成员消费上限"),
+            "A member spending cap was shown as the remaining team quota");
+        bucket["planType"] = "plus";
         bucket.Remove("individualLimit");
         snapshot = parser.Invoke(null, new object[] { result });
         changed.Invoke(window, new object[] { service, Activator.CreateInstance(argsType, snapshot, generation) });

@@ -26,6 +26,7 @@ namespace CodexUsageMonitor
         private string credentialRevision;
         private bool missingFileLogin;
         private string activeProfileId;
+        private string activePlan;
         private long authWriteTime;
         private long configWriteTime;
         private DateTime verifyIdentityBy;
@@ -120,9 +121,10 @@ namespace CodexUsageMonitor
             {
                 string identity;
                 string accountId = null;
+                string plan = null;
                 try
                 {
-                    identity = AccountProfileService.GetActiveIdentity(out accountId);
+                    identity = AccountProfileService.GetActiveIdentity(out accountId, out plan);
                 }
                 catch (Exception ex)
                 {
@@ -145,6 +147,7 @@ namespace CodexUsageMonitor
                     // yields an empty identity. Unknown stores still use the CLI.
                     missingFileLogin = identity.Length == 0;
                     activeProfileId = identity.StartsWith("chatgpt-", StringComparison.Ordinal) ? identity : null;
+                    activePlan = activeProfileId == null ? null : plan;
                     if (changed) InvalidateLocked("账号登录已更新，正在读取额度…");
                     return accountId;
                 }
@@ -255,7 +258,7 @@ namespace CodexUsageMonitor
                                 retryDelay = GetRetryDelaySeconds(++attempt);
                                 break;
                             }
-                            UsageSnapshot snapshot = RateLimitParser.Parse(response);
+                            UsageSnapshot snapshot = RateLimitParser.ParseForAccount(response, activePlan);
                             snapshot.ProfileId = activeProfileId;
                             lastSnapshot = snapshot;
                             attempt = 0;

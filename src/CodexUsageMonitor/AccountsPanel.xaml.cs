@@ -6,12 +6,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 
 namespace CodexUsageMonitor
 {
     public partial class AccountsPanel : UserControl, IDisposable
     {
-        private const string SwitchHint = "切换前请结束任务并退出 CLI。普通切换还需退出 Codex 桌面端。";
+        private const string SwitchHint = "手动切换需先退出 Codex。「切换并重启」会自动关闭并重新打开桌面端。";
         private AccountProfileService profiles;
         private CancellationTokenSource cancellation;
         private TaskCompletionSource<bool> finished;
@@ -20,6 +21,8 @@ namespace CodexUsageMonitor
         private UsageSnapshot liveQuota;
         private MonitorStatus connection;
         private AccountRow editing;
+        private AccountRow restartTarget;
+        private Button restartOpener;
         private bool busy;
         private bool refreshPending;
         private bool hasCurrent;
@@ -38,7 +41,7 @@ namespace CodexUsageMonitor
             {
                 double height = AccountCards.ActualHeight + Toolbar.ActualHeight + StatusText.ActualHeight +
                     ContentLayout.Margin.Top + ContentLayout.Margin.Bottom + StatusText.Margin.Top;
-                return Math.Max(280, Math.Min(620, Math.Ceiling(height) + 2));
+                return Math.Max(restartTarget == null ? 280 : 320, Math.Min(620, Math.Ceiling(height) + 2));
             }
         }
         private AccountProfileService Profiles { get { return profiles ?? (profiles = new AccountProfileService()); } }
@@ -51,6 +54,7 @@ namespace CodexUsageMonitor
             StatusText.SizeChanged += ContentSizeChanged;
             IsVisibleChanged += delegate
             {
+                if (!IsVisible && restartTarget != null) CloseRestartPrompt();
                 if (!IsVisible || disposed) return;
                 RenderCurrentQuota();
                 RefreshAccounts();
@@ -71,7 +75,7 @@ namespace CodexUsageMonitor
         public void RefreshAccounts()
         {
             if (disposed || !IsVisible) return;
-            if (busy || editing != null) { refreshPending = true; return; }
+            if (busy || editing != null || restartTarget != null) { refreshPending = true; return; }
             Run(null, null, null);
         }
 
@@ -253,14 +257,54 @@ namespace CodexUsageMonitor
         private void Restart_Click(object sender, RoutedEventArgs args)
         {
             var row = (AccountRow)((Button)sender).DataContext;
-            if (busy || disposed || SwitchAccount == null) return;
+            if (busy || disposed || editing != null || restartTarget != null ||
+                SwitchAccount == null || row == null || !row.CanRestart) return;
+            restartTarget = row;
+            restartOpener = (Button)sender;
             IsInteracting = true;
-            var answer = MessageBox.Show(Window.GetWindow(this), "将请求关闭 Codex，切换至 " + row.Name + "（" + row.ShortId +
-                "）后重新打开。\n请先保存工作并结束任务，未完成的任务可能中断。若客户端仍在运行，将取消切换。\n继续吗？",
-                BuildInfo.ProductName, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            RestartTarget.Text = row.Name;
+            RestartDetail.Text = row.Quota.Plan + "   ·   标识 " + row.ShortId;
+            RestartPrompt.Visibility = Visibility.Visible;
+            UpdateButtons();
+            if (ContentHeightChanged != null) ContentHeightChanged(this, EventArgs.Empty);
+            CancelRestartButton.Focus();
+        }
+
+        private void CloseRestartPrompt()
+        {
+            var opener = restartOpener;
+            restartTarget = null;
+            restartOpener = null;
             IsInteracting = false;
-            if (answer == MessageBoxResult.Yes)
-                SwitchTo(row.Id, "正在核对会话、目标额度与沙箱，确认后重启 Codex…", true);
+            RestartPrompt.Visibility = Visibility.Collapsed;
+            RestartTarget.Text = RestartDetail.Text = "";
+            UpdateButtons();
+            if (opener != null && opener.IsVisible) opener.Focus();
+            if (ContentHeightChanged != null) ContentHeightChanged(this, EventArgs.Empty);
+        }
+
+        private void CancelRestart_Click(object sender, RoutedEventArgs args)
+        {
+            if (restartTarget == null) return;
+            CloseRestartPrompt();
+            if (refreshPending) { refreshPending = false; RefreshAccounts(); }
+        }
+
+        private void ConfirmRestart_Click(object sender, RoutedEventArgs args)
+        {
+            if (restartTarget == null || busy || disposed) return;
+            string id = restartTarget.Id;
+            CloseRestartPrompt();
+            SwitchTo(id, "正在核对会话和目标账号，确认安全后将自动退出并重启 Codex…", true);
+        }
+
+        private void Panel_PreviewKeyDown(object sender, KeyEventArgs args)
+        {
+            if (args.Key != Key.Escape) return;
+            if (restartTarget != null) CancelRestart_Click(sender, args);
+            else if (editing != null) Dismiss_Click(sender, args);
+            else return;
+            args.Handled = true;
         }
 
         private void Health_Click(object sender, RoutedEventArgs args)
@@ -278,7 +322,7 @@ namespace CodexUsageMonitor
 
         private void Reapply_Click(object sender, RoutedEventArgs args)
         {
-            SwitchTo(ReapplyButton.Tag as string, "正在重新应用当前登录…");
+            SwitchTo(ReapplyButton.Tag as string, "正在核对登录新旧并应用当前账号存档…");
         }
 
         private void SwitchTo(string id, string progress, bool restart = false)
@@ -345,7 +389,8 @@ namespace CodexUsageMonitor
 
         private void UpdateButtons()
         {
-            bool ready = !busy && editing == null;
+            bool ready = !busy && editing == null && restartTarget == null;
+            Toolbar.IsEnabled = AccountScroller.IsEnabled = restartTarget == null;
             SaveButton.IsEnabled = ready && hasCurrent;
             CurrentHistoryButton.IsEnabled = ready && hasCurrent && active.Kind == "ChatGPT";
             LabelButton.IsEnabled = ready;
@@ -380,7 +425,7 @@ namespace CodexUsageMonitor
             CurrentDetail.Visibility = hasCurrent ? Visibility.Visible : Visibility.Collapsed;
             CurrentHistoryButton.Visibility = hasCurrent ? Visibility.Visible : Visibility.Collapsed;
             SaveButton.Content = hasCurrent && current.ProfileUnavailable ? "修复存档" :
-                hasCurrent && current.IsSaved ? "更新存档" : "保存当前";
+                hasCurrent && current.IsSaved ? "保存到存档" : "保存登录";
             ReapplyButton.Tag = hasCurrent && current.IsSaved ? current.Id : null;
             ReapplyButton.Visibility = ReapplyButton.Tag == null ? Visibility.Collapsed : Visibility.Visible;
             LabelButton.Visibility = ReapplyButton.Visibility;
@@ -435,6 +480,7 @@ namespace CodexUsageMonitor
             public string Detail { get; private set; }
             public string ActionText { get; private set; }
             public bool CanSwitch { get; private set; }
+            public bool CanRestart { get; private set; }
             public string ActionName { get { return ActionText + " " + Name; } }
 
             public string ShortId { get; private set; }
@@ -452,6 +498,7 @@ namespace CodexUsageMonitor
                 Name = (Label == null ? "" : Label + " · ") + AccountName(account);
                 Detail = "标识 " + account.ShortId;
                 CanSwitch = account.IsSaved;
+                CanRestart = CanSwitch && !account.ProfileUnavailable;
                 CanViewHistory = account.Kind == "ChatGPT";
                 CanQuery = CanSwitch && !account.ProfileUnavailable && CanViewHistory;
                 Source = CanQuery && reading != null &&
@@ -460,7 +507,7 @@ namespace CodexUsageMonitor
                     Source == null ? "点击「刷新额度」查询" : Source.Error;
                 Quota = new AccountQuota(account.Plan, Source == null ? null : Source.Snapshot, message);
                 if (Source != null && Source.HistoryFailed) Detail = "趋势保存失败 · " + Detail;
-                ActionText = "切换";
+                ActionText = "手动切换（先退出 Codex）";
                 if (account.ProfileUnavailable)
                 {
                     ActionText = CanSwitch ? "使用备份" : "需登录";

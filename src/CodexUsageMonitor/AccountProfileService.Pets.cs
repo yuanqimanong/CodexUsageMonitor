@@ -194,7 +194,7 @@ namespace CodexUsageMonitor
                     if (!(ex is InvalidOperationException || ex is IOException || ex is UnauthorizedAccessException ||
                           ex is TimeoutException || ex is Win32Exception || ex is System.Security.SecurityException))
                         throw;
-                    throw new InvalidOperationException("账号已切换，宠物样式尚未恢复。关闭 Codex 后，在当前账号点击“重新应用”重试。", ex);
+                    throw new InvalidOperationException("账号已切换，宠物样式尚未恢复。退出 Codex 后，在当前账号点击“从存档应用”重试。", ex);
                 }
             }
             File.Delete(path);

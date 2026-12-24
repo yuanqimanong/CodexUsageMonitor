@@ -476,6 +476,14 @@ namespace CodexUsageMonitor
             Action apply = () => calls.Add("apply");
             Action launch = () => calls.Add("launch");
             Action fail = () => { throw new InvalidOperationException("blocked"); };
+            CodexDesktopRestart.CheckActivity(false, fail, wait);
+            Check(string.Join(",", calls) == "wait", "closed client was blocked by a stale session record");
+            calls.Clear();
+            Reject(() => CodexDesktopRestart.CheckActivity(false, apply, fail));
+            Reject(() => CodexDesktopRestart.CheckActivity(true, fail, apply));
+            Check(calls.Count == 0, "restart passed a CLI or active session guard");
+            Check(AccountProfileService.ClientHint(new KeyValuePair<int, string>(42, "codex")).Contains("PID 42"),
+                "missing blocking client identifier");
             CodexDesktopRestart.Execute(close, wait, apply, launch);
             Check(string.Join(",", calls) == "close,wait,apply,launch", "restart order");
             calls.Clear();
